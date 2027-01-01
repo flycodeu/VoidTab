@@ -25,7 +25,7 @@ const background = computed(() => {
   return siteGradient(props.site.title, props.site.url);
 });
 const initials = computed(() => props.site.iconType === 'text' && props.site.iconValue
-    ? props.site.iconValue.slice(0, 1) : siteInitials(props.site.title, props.site.url));
+    ? Array.from(props.site.iconValue).slice(0, 2).join('') : siteInitials(props.site.title, props.site.url));
 function checkIcon(event: Event) {
   const img = event.target as HTMLImageElement;
   if (img.getAttribute('src') !== image.value || (event.type === 'load' && !isPlaceholderIcon(img))) return;

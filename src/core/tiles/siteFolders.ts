@@ -1,6 +1,6 @@
 import {normalizeLayouts,shortcutSize} from './gridMetrics';
 import type {SiteFolder, SiteTile, TileInstance, Workspace} from './contracts';
-import {isSiteTile, touchRevision} from './tileAccess';
+import {desktopEntries, isSiteTile, onDesktop, touchRevision} from './tileAccess';
 
 /** A site lives in one workspace. A folder is a local reference, never a second copy. */
 export function normalizeSiteFolders(input: unknown, tiles: TileInstance[]): SiteFolder[] {
@@ -41,6 +41,29 @@ export function folderPreviewColumns(count: number, grid?: 'auto' | '2x2' | '3x3
     return grid === '3x3' || (grid !== '2x2' && count > 4) ? 3 : 2;
 }
 
+/** The preview preference limits the number of sites, not the number of
+ * reserved cells. Fit only the actual sites to the available content box. */
+export function folderPreviewLayout(count: number, grid?: 'auto' | '2x2' | '3x3', width = 1, height = 1) {
+    const maxSide = folderPreviewColumns(count, grid);
+    const visible = Math.min(count, maxSide ** 2);
+    const w = width || 1, h = height || 1;
+    let cols = 1, rows = Math.max(1, visible);
+    let best = -Infinity;
+    for (let c = 1; c <= visible; c++) {
+        const r = Math.ceil(visible / c);
+        // Prefer large square icons, then fewer unused spaces and a horizontal
+        // reading order. A transposed strip still fits the same number of sites.
+        const cell = Math.min(w / c, h / r);
+        const score = cell * (1 - .04 * (c * r - visible));
+        if (score >= best) {
+            best = score;
+            cols = c;
+            rows = r;
+        }
+    }
+    return {cols, rows, visible, remaining: count - visible};
+}
+
 // A pending drag can outlive a cross-tab move. Never pull a stale selection
 // out of another folder, or merge an item with itself.
 export function canMergeSites(group: Workspace, source: string, target: string) {
@@ -74,12 +97,31 @@ export function suggestFolderName(group: Workspace) {
     return title;
 }
 
+// A folder's flowIndex includes loose tiles. When sites leave or rejoin the
+// desktop, keep each folder after its surviving neighbours instead of letting
+// a later tile slide past it. No tile IDs or member ordering change here.
+function trackFolderSlots(group: Workspace) {
+    if (!group.folders?.some(folder => folder.flowIndex !== undefined)) return;
+    const order = desktopEntries(group);
+    return () => {
+        const positions = new Map<string, number>();
+        for (const tile of group.tiles) if (onDesktop(tile)) positions.set(tile.id, positions.size + 1);
+        const retained = new Set(group.folders);
+        let loose = 0, folders = 0;
+        for (const entry of order) {
+            if (entry.tileType !== 'folder') loose = positions.get(entry.id) ?? loose;
+            else if (retained.has(entry.folder)) entry.folder.flowIndex = loose + folders++;
+        }
+    };
+}
+
 /** Apply only the membership changes selected in the dialog. Keep concurrent additions. */
 export function saveFolder(group: Workspace, folder: SiteFolder, selected: string[], previouslySelected: string[], create: boolean) {
     const current = group.folders?.find(f => f.id === folder.id);
     const name = folder.title.trim();
     if (!name || !folder.id || !!current === create) return false;
     if (group.folders?.some(f => f.id !== folder.id && f.title === name)) return false;
+    const updateSlots = !create && (selected.length || previouslySelected.length) ? trackFolderSlots(group) : undefined;
     if (current) current.title = name;
     else (group.folders ??= []).push({...folder, title: name});
     const previous = new Set(previouslySelected);
@@ -89,14 +131,17 @@ export function saveFolder(group: Workspace, folder: SiteFolder, selected: strin
         if (wanted.has(tile.id) && !previous.has(tile.id)) setFolder(tile, folder.id);
         else if (previous.has(tile.id) && !wanted.has(tile.id) && tile.folderId === folder.id) setFolder(tile);
     }
+    updateSlots?.();
     touchWorkspace(group);
     return true;
 }
 
 export function dissolveFolder(group: Workspace, id: string) {
     if (!group.folders?.some(f => f.id === id)) return false;
+    const updateSlots = trackFolderSlots(group);
     for (const site of sitesIn(group, id)) setFolder(site);
     group.folders = group.folders.filter(f => f.id !== id);
+    updateSlots?.();
     touchWorkspace(group);
     return true;
 }
@@ -116,8 +161,10 @@ export function moveIntoGroup(from: Workspace, to: Workspace, siteId: string, fo
     if (folderId && !to.folders?.some(f => f.id === folderId)) return false;
     const site = from.tiles.find(t => t.id === siteId);
     if (!site || (folderId && !isSiteTile(site))) return false;
+    if (from.id !== to.id && to.tiles.some(t => t.id === siteId)) return false;
+    const updateSource = trackFolderSlots(from);
+    const updateTarget = from.id !== to.id && insertAt !== undefined ? trackFolderSlots(to) : undefined;
     if (from.id !== to.id) {
-        if (to.tiles.some(t => t.id === siteId)) return false;
         from.tiles.splice(from.tiles.indexOf(site), 1);
         to.tiles.splice(insertAt ?? to.tiles.length, 0, site);
         // A cross-workspace move changes ownership even if both positions are at the root.
@@ -125,6 +172,8 @@ export function moveIntoGroup(from: Workspace, to: Workspace, siteId: string, fo
         touchWorkspace(from);
     }
     if (isSiteTile(site)) setFolder(site, folderId);
+    updateSource?.();
+    updateTarget?.();
     touchWorkspace(to);
     return true;
 }

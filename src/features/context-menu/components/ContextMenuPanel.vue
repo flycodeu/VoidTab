@@ -215,6 +215,7 @@ onUnmounted(() => {
       <div class="preview-label">内部预览</div>
       <div class="sizes" role="group" aria-label="文件夹预览">
         <button v-for="choice in ([undefined,'2x2','3x3'] as const)" :key="choice || 'auto'" type="button"
+          :title="choice ? (choice === '2x2' ? '最多预览 4 个网站' : '最多预览 9 个网站') : '使用外观设置中的文件夹预览'"
           :aria-pressed="menu.item.preview===choice" @click="emit('folderPreview',choice)">{{choice?.replace('x','×') || '跟随全局'}}</button>
       </div>
       <hr/>
@@ -222,6 +223,7 @@ onUnmounted(() => {
     </template>
 
     <template v-else-if="menu.type === 'group'">
+      <button type="button" @click="emit('folder', 'create')"><PhFolderSimplePlus/>新建文件夹</button>
       <button v-if="groupIndex > 0" type="button" @click="emit('shiftGroup',-1)"><PhArrowUp/>向前移动</button>
       <button v-if="groupIndex >= 0 && groupIndex < groups.length-1" type="button" @click="emit('shiftGroup',1)"><PhArrowDown/>向后移动</button>
       <button type="button" @click="emit('edit')"><PhPencilSimple/>编辑分组</button>
@@ -247,6 +249,7 @@ onUnmounted(() => {
       <template v-if="site">
         <button v-if="/^https?:/.test(menu.item?.url)" type="button" @click="openLink"><PhArrowSquareOut/>新标签页打开</button>
         <button type="button" @click="emit('edit')"><PhPencilSimple/>编辑网站</button>
+        <button v-if="!menu.item?.folderId" type="button" @click="emit('folder', 'create')"><PhFolderSimplePlus/>用此网站新建文件夹</button>
         <button type="button" @click="emit('folder', 'move')"><PhFolderNotch/>移动到</button>
         <button v-if="menu.item?.folderId" type="button" @click="emit('unfolder')"><PhArrowBendUpLeft/>移出文件夹</button>
         <button v-if="menu.item?.url" type="button" @click="emit('copyLink')"><PhCopy/>复制链接</button>

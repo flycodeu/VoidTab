@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import {desktopEntries, positionMergedFolder} from '../../../core/tiles/mixedGrid';
+import {createDesktopFolder} from '../../../core/tiles/mixedGrid';
 import {computed,inject,nextTick,onMounted,ref,watch} from 'vue';
 import {VueDraggable} from 'vue-draggable-plus';
-import {PhCheck,PhFolderSimple,PhPencilSimple,PhPlus,PhX,PhFolders,PhStack,PhWarningCircle,PhMagnifyingGlass,PhArrowLeft} from '@phosphor-icons/vue';
+import {PhCheck,PhCaretDown,PhFolderSimple,PhPencilSimple,PhPlus,PhX,PhFolders,PhStack,PhWarningCircle,PhMagnifyingGlass,PhArrowLeft} from '@phosphor-icons/vue';
 import ContextMenuPanel from '../../context-menu/components/ContextMenuPanel.vue';
 import {useDeleteConfirm} from '../../confirm-delete/composables/useDeleteConfirm';
 import type {ContextMenuState} from '../../../stores/ui/useUiStore';
@@ -77,6 +77,7 @@ function endDrag(event:{item:HTMLElement; originalEvent?:MouseEvent|TouchEvent})
   if(droppedOutside || inside)removeFromFolder(site);
 }
 const selected=ref<string[]>([]);
+const picking=ref(false);
 let initial:string[]=[];
 const name=ref('');
 const filter=ref('');
@@ -120,13 +121,14 @@ async function copyLink(site:SiteTile){
 function selectName(){
   void nextTick(()=>{ nameField.value?.focus(); nameField.value?.select(); });
 }
-watch(()=>[state.value?.mode, state.value?.folderId],()=>{
+watch(()=>[state.value?.mode, state.value?.folderId, state.value?.siteId, state.value?.groupId],()=>{
   if(!state.value)return;
   menu.value=undefined;
-  name.value=merging.value && group.value ? suggestFolderName(group.value) : folder.value?.title || '';
+  name.value=state.value.mode==='create' && group.value ? suggestFolderName(group.value) : folder.value?.title || '';
   initial=members.value.map(site=>site.id);
   selected.value=state.value.mode==='create' && state.value.siteId?[state.value.siteId]:[...initial];
   if (merging.value) selected.value=mergePair.value.map(s=>s.id);
+  picking.value=state.value.mode==='edit' || selected.value.length>0;
   filter.value=''; error.value='';
   confirming.value=state.value.intent==='dissolve';
   renaming.value=state.value.mode==='view' && state.value.intent==='rename';
@@ -146,12 +148,13 @@ function save(){
     error.value='网站已移动或删除，请重新选择';return;
   }
   const id=folder.value?.id || 'folder-'+(globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+Math.random().toString(36).slice(2));
-  const originalOrder=merging.value ? desktopEntries(g) : [];
-  if(!saveFolder(g,{id,title},selected.value,initial,state.value.mode==='create')){
+  const saved=state.value.mode==='create'
+    ? createDesktopFolder(g,{id,title},selected.value,state.value.mergeWithId ?? state.value.siteId)
+    : saveFolder(g,{id,title},selected.value,initial,false);
+  if(!saved){
     error.value='此分组已有同名文件夹，请换个名称';return;
   }
   if (merging.value) {
-    positionMergedFolder(g,originalOrder,state.value.siteId!,state.value.mergeWithId!,id);
     const groupId=g.id;
     const original=[...selected.value];
     toast.success('已合并到「'+title+'」',{action:{label:'撤销',handler:()=>{
@@ -221,8 +224,8 @@ function sort(order:SiteTile[]){
           <template v-else>{{confirming?'解散文件夹？':merging?'合并为文件夹':state.mode==='create'?'新建文件夹':state.mode==='edit'?'编辑文件夹':'移动到'}}</template>
         </h2>
         <button v-if="state.mode==='view' && renaming" class="icon" aria-label="确认重命名" @pointerdown.prevent @click="rename"><PhCheck/></button>
-        <button v-else-if="state.mode==='view'" class="icon" aria-label="管理网站" title="管理网站" @click="manage"><PhFolders/></button>
-        <button v-if="state.mode==='view' && !renaming" class="icon" aria-label="添加网站" title="添加网站" @click="add"><PhPlus/></button>
+        <button v-else-if="state.mode==='view' && members.length" class="icon" aria-label="管理网站" title="管理网站" @click="manage"><PhFolders/></button>
+        <button v-if="state.mode==='view' && members.length && !renaming" class="icon" aria-label="添加网站" title="添加网站" @click="add"><PhPlus/></button>
         <button class="icon" aria-label="关闭" @click="close"><PhX/></button>
       </header>
       <template v-if="state.mode==='view'">
@@ -238,7 +241,10 @@ function sort(order:SiteTile[]){
         <div v-if="dragging" class="drop-zone" ref="dropZone" @dragover.prevent @drop.prevent="dropOutside"><PhArrowLeft/>拖到这里移回「{{group.title}}」</div>
         <div v-if="!members.length" class="empty">
           <PhFolderSimple weight="duotone" :size="44"/>
-          <button class="primary" @click="manage"><PhFolders/>选择已有网站</button>
+          <div class="empty-options">
+            <button v-if="sites.length" class="muted" @click="manage"><PhFolders/>选择已有网站</button>
+            <button class="primary" @click="add"><PhPlus/>添加网站</button>
+          </div>
         </div>
       </template>
       <template v-else-if="state.mode==='move' && activeSite">
@@ -267,21 +273,27 @@ function sort(order:SiteTile[]){
             placeholder="文件夹名称" maxlength="32" @input="error=''"/></label>
         <p v-if="error" class="error" role="alert"><PhWarningCircle/>{{error}}</p>
         <template v-if="!merging && sites.length">
-          <div class="selection"><span>选择网站</span><small>已选 {{selected.length}} 个</small></div>
-          <label v-if="sites.length>8" class="field search"><PhMagnifyingGlass/><input v-model="filter" type="search" aria-label="筛选网站" placeholder="搜索名称或网址"/></label>
-          <div class="choices">
-            <label v-for="site in visible" :key="site.id" class="choice">
-              <SiteMark :site="site"/><span>{{site.title || site.url}}</span>
-              <small v-if="site.folderId&&site.folderId!==folder?.id">从「{{group.folders?.find(f=>f.id===site.folderId)?.title}}」移入</small>
-              <input v-model="selected" type="checkbox" :value="site.id" :aria-label="site.title"/>
-            </label>
-            <p v-if="!visible.length" class="empty">没有匹配的网站</p>
+          <button v-if="state.mode==='create'" type="button" class="selection picker-toggle" :aria-expanded="picking"
+                  aria-controls="folder-choices" @click="picking=!picking">
+            <PhFolders/>选择已有网站<small>{{selected.length ? '已选 '+selected.length+' 个' : '可选'}}</small><PhCaretDown/>
+          </button>
+          <div v-else class="selection"><span>选择网站</span><small>已选 {{selected.length}} 个</small></div>
+          <div v-if="picking" id="folder-choices">
+            <label v-if="sites.length>8" class="field search"><PhMagnifyingGlass/><input v-model="filter" type="search" aria-label="筛选网站" placeholder="搜索名称或网址"/></label>
+            <div class="choices">
+              <label v-for="site in visible" :key="site.id" class="choice">
+                <SiteMark :site="site"/><span>{{site.title || site.url}}</span>
+                <small v-if="site.folderId&&site.folderId!==folder?.id">从「{{group.folders?.find(f=>f.id===site.folderId)?.title}}」移入</small>
+                <input v-model="selected" type="checkbox" :value="site.id" :aria-label="site.title"/>
+              </label>
+              <p v-if="!visible.length" class="empty">没有匹配的网站</p>
+            </div>
           </div>
         </template>
         <footer>
           <button v-if="folder" class="unlink" type="button" @click="confirming=true">解散文件夹</button>
           <button class="muted" type="button" @click="back">取消</button>
-          <button class="primary" type="submit"><PhCheck/>{{merging?'合并':folder?'保存更改':'创建文件夹'}}</button>
+          <button class="primary" type="submit"><PhCheck/>{{merging?'合并':folder?'保存更改':selected.length?'创建文件夹':'创建空文件夹'}}</button>
         </footer>
       </form>
     </section>
@@ -314,7 +326,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-color);outli
 .name:hover svg,.name:focus-visible svg{opacity:.85}
 @media(hover:none){.name svg{opacity:.7}}
 footer{justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
-footer button,.empty .primary{height:37px;padding:0 16px;font-weight:500}
+footer button,.empty-options button{height:37px;padding:0 16px;font-weight:500}
 .muted{background:var(--wash)}
 .primary{background:var(--accent-color);color:var(--accent-ink,#fff)}
 .primary:hover,.danger:hover{filter:brightness(.94)}
@@ -325,12 +337,18 @@ footer button,.empty .primary{height:37px;padding:0 16px;font-weight:500}
 .error{margin-top:9px;font-size:13px}
 .dissolve{color:var(--text-secondary);line-height:1.65;overflow-wrap:anywhere}
 .empty{display:flex;flex-direction:column;gap:18px;align-items:center;color:var(--text-secondary);margin:18px auto 12px}
+.empty-options{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;color:var(--text-primary)}
 .field,.moving{width:100%;padding:0 12px;height:42px;border-radius:11px;background:var(--wash);border:1px solid transparent}
 .moving{padding:0;background:none;font-weight:500;overflow-wrap:anywhere;height:auto}
 .field svg,.choice>svg{color:var(--accent-color);font-size:19px;flex:none}
 .field input{flex:1;min-width:0;outline:0;color:inherit;background:none}
 .field:focus-within{border-color:var(--accent-color);box-shadow:0 0 0 3px rgba(var(--accent-color-rgb),.1)}
 .selection{justify-content:space-between;margin:20px 0 10px;font-weight:550}
+.picker-toggle{justify-content:flex-start;width:100%;padding:9px 12px;margin:10px 0 0;background:var(--wash)}
+.picker-toggle small{margin-left:auto}
+.picker-toggle svg:first-child{color:var(--accent-color);font-size:18px}
+.picker-toggle[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
+.picker-toggle + #folder-choices{margin-top:10px}
 .selection small,.choice small{font-weight:400;color:var(--text-secondary);font-size:12px}
 .search{height:35px;font-size:13px}
 .search svg{font-size:15px;color:var(--text-secondary)}

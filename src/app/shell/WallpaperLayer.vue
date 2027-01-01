@@ -2,11 +2,20 @@
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {useConfigStore} from '../../stores/useConfigStore';
 import {wallpaperStorage} from '../../core/wallpaper/storage';
+import {sampleWallpaper, wallpaperAppearance, type WallpaperTone} from '../../core/wallpaper/appearance';
 
 const store = useConfigStore();
+const emit = defineEmits<{tone: [value: WallpaperTone]}>();
+const sample = ref<number>();
+const appearance = computed(() => wallpaperAppearance(store.config.theme, sample.value));
+watch(() => appearance.value.tone, tone => emit('tone', tone), {immediate: true});
+
+function measureMedia(event: Event) {
+  sample.value = sampleWallpaper(event.currentTarget as HTMLImageElement | HTMLVideoElement);
+}
 
 const type = computed<'image' | 'video' | ''>(() => {
-  const value = (store.config.theme as any).wallpaperType;
+  const value = store.config.theme.wallpaperType;
   return value === 'image' || value === 'video' ? value : '';
 });
 
@@ -20,12 +29,6 @@ const wallpaperBlurPx = computed(() => {
   const n = Number(store.config.theme.blur ?? 0);
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(60, n));
-});
-
-const wallpaperOpacity = computed(() => {
-  const n = Number(store.config.theme.opacity ?? 1);
-  if (!Number.isFinite(n)) return 1;
-  return Math.max(0, Math.min(1, n));
 });
 
 const isRemoteHttpImage = computed(() => {
@@ -103,7 +106,8 @@ async function resolveWallpaperSource() {
   }
 }
 
-const handleImageLoad = () => {
+const handleImageLoad = (event: Event) => {
+  measureMedia(event);
   if (isRemoteHttpImage.value && !objectUrl.value) cacheState.value = 'remote';
 };
 
@@ -138,6 +142,7 @@ watch([refStr, type], () => {
 }, {immediate: true});
 
 watch(resolvedSrc, () => {
+  sample.value = undefined;
   if (type.value === 'video') requestAnimationFrame(syncVideoPlayback);
 });
 
@@ -153,20 +158,24 @@ onBeforeUnmount(() => {
 });
 
 const mediaStyle = computed(() => {
+  const {brightness, blur, desaturate} = appearance.value;
+  const radius = Math.hypot(wallpaperBlurPx.value, blur);
+  const filters = [];
+  if (radius) filters.push(`blur(${radius}px)`);
+  if (desaturate) filters.push(`saturate(${100 - desaturate}%)`);
+  if (brightness !== 1) filters.push(`brightness(${brightness})`);
   return {
-    opacity: String(wallpaperOpacity.value),
-    filter: wallpaperBlurPx.value > 0 ? `blur(${wallpaperBlurPx.value}px)` : 'none',
-    transform: wallpaperBlurPx.value > 0 ? 'scale(1.04)' : 'none',
-  } as Record<string, string>;
+    filter: filters.join(' ') || 'none',
+    transform: radius ? 'scale(1.04)' : 'none',
+  };
 });
 
+// Classic built-in scenes are CSS backgrounds, not media elements.
 const readabilityStyle = computed(() => {
-  return {
-    background: `rgba(var(--readability-color, 0,0,0), var(--readability-opacity, 0))`,
-    backdropFilter: `blur(var(--readability-blur, 0px)) saturate(var(--readability-saturate, 1))`,
-    WebkitBackdropFilter: `blur(var(--readability-blur, 0px)) saturate(var(--readability-saturate, 1))`,
-    opacity: `var(--readability-enabled, 1)`,
-  } as Record<string, string>;
+  const {mask, blur, desaturate} = appearance.value;
+  const filter = !refStr.value && (blur || desaturate)
+    ? `blur(${blur}px) saturate(${100 - desaturate}%)` : 'none';
+  return {background: mask, backdropFilter: filter, WebkitBackdropFilter: filter};
 });
 </script>
 
@@ -184,6 +193,7 @@ const readabilityStyle = computed(() => {
         loop
         playsinline
         preload="metadata"
+        @loadeddata="measureMedia"
         @canplay="syncVideoPlayback"
         @error="handleVideoError"
         @stalled="syncVideoPlayback"
@@ -203,7 +213,8 @@ const readabilityStyle = computed(() => {
         @error="handleImageError"
     />
 
-    <div class="readability-layer" :style="readabilityStyle"></div>
+    <div v-if="readabilityStyle.background !== 'transparent' || readabilityStyle.backdropFilter !== 'none'"
+         class="readability-layer" :style="readabilityStyle"></div>
   </div>
 </template>
 
@@ -221,6 +232,8 @@ const readabilityStyle = computed(() => {
 }
 
 .wallpaper-media {
+  display: block;
+  background: #000;
   width: 100%;
   height: 100%;
   object-fit: cover;

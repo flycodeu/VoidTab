@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue';
+import {computed, ref} from 'vue';
 import {usesSideRail} from '../../../navigation/components/sidebar/railLayout';
 import WallpaperLibrary from '../../../../shared/ui/WallpaperLibrary.vue';
-import {builtinWallpaper, setImageWallpaper, wallpaperFor, type ImageChoice} from '../../../../core/wallpaper/catalog';
+import {restoreOriginalWallpaper} from '../../../../core/wallpaper/appearance';
+import {builtinWallpaper, setImageWallpaper, setMediaWallpaper, wallpaperFor, type ImageChoice} from '../../../../core/wallpaper/catalog';
 import AccentPicker from './AccentPicker.vue';
 import { useConfigStore } from '../../../../stores/useConfigStore';
 import {
@@ -13,7 +14,7 @@ import {
   PhImage,
   PhTrash,
   PhCircleHalf, PhDrop, PhSparkle, PhSunDim, PhPaintBrush, PhTextT, PhHash, PhEyedropper, PhSlidersHorizontal,
-  PhCheck,
+  PhCheck, PhArrowCounterClockwise,
 } from '@phosphor-icons/vue';
 import { wallpaperStorage } from '../../../../core/wallpaper/storage';
 import {useToast} from '../../../../shared/composables/useToast';
@@ -38,7 +39,10 @@ const preset = computed(() => builtinWallpaper(theme.value.wallpaper));
 const uploadInput = ref<HTMLInputElement>();
 const wallpaperAddress = computed({
   get: () => localWallpaper.value || preset.value ? '' : theme.value.wallpaper,
-  set: (value: string) => { theme.value.wallpaper = value; },
+  set: (value: string) => {
+    if (value.trim()) setMediaWallpaper(theme.value, value, isVideoUrl(value) ? 'video' : 'image');
+    else Object.assign(theme.value, {wallpaper: '', wallpaperType: ''});
+  },
 });
 const logoUrl = computed(() => theme.value.customLogoUrl || '');
 
@@ -107,8 +111,7 @@ const handleWallpaperUpload = async (event: Event) => {
   }
 
   selection++;
-  if (isImage) setImageWallpaper(theme.value, 'idb:' + key);
-  else Object.assign(theme.value, {wallpaper: 'idb:' + key, wallpaperType: 'video'});
+  setMediaWallpaper(theme.value, 'idb:' + key, isImage ? 'image' : 'video');
   if (await store.flushConfig()) toast.success('壁纸已更新');
 
   input.value = '';
@@ -122,21 +125,10 @@ function removeWallpaper() {
   void store.saveConfig();
 }
 
-//   用户手动输入 URL：自动判断 image/video
-watch(
-    () => store.config.theme.wallpaper,
-    (val) => {
-      const v = (val || '').trim();
-      if (!v) {
-        store.config.theme.wallpaperType = '';
-        return;
-      }
-      if (v.startsWith('idb:')) return; // 上传的已设置 type
-
-      // 仅对 URL/路径做粗略判断
-      store.config.theme.wallpaperType = isVideoUrl(v) ? 'video' : 'image';
-    }
-);
+function original() {
+  restoreOriginalWallpaper(theme.value);
+  void store.saveConfig();
+}
 
 // --- Logo 上传仍可保持 base64（小图片没问题） ---
 const handleLogoUpload = (event: Event) => {
@@ -209,7 +201,12 @@ const applyThemePack = (packId: ThemePackId) => {
 <template>
   <div class="pref-page">
     <section class="pref-block">
-      <h3 class="pref-heading section-heading"><PhImage weight="duotone"/>壁纸中心</h3>
+      <div class="pref-line">
+        <h3 class="pref-heading section-heading"><PhImage weight="duotone"/>壁纸中心</h3>
+        <button v-if="theme.wallpaper" type="button" class="pref-button" @click="original">
+          <PhArrowCounterClockwise/>恢复原图
+        </button>
+      </div>
       <WallpaperLibrary :current="theme.wallpaper" @choose="chooseImage" @upload="uploadInput?.click()"/>
       <div class="pref-row">
         <h3 class="pref-heading">图片或视频</h3>
@@ -245,9 +242,19 @@ const applyThemePack = (packId: ThemePackId) => {
       </div>
       <AccentPicker/>
     </section>
-    <section class="pref-block">
+    <section v-if="theme.wallpaper || theme.homeStyle !== 'modern'" class="pref-block">
+      <template v-if="theme.wallpaper">
+        <label class="pref-row">
+          <span class="pref-heading"><PhSunDim weight="duotone"/>壁纸亮度</span>
+          <span class="pref-scale"><input type="range" v-model.number="theme.opacity" min="0" max="1" step="0.01" aria-label="壁纸亮度"/><output>{{ Math.round(theme.opacity * 100) }}%</output></span>
+        </label>
+        <label class="pref-row">
+          <span class="pref-heading"><PhSparkle/>壁纸模糊</span>
+          <span class="pref-scale"><input type="range" v-model.number="theme.blur" min="0" max="50" aria-label="壁纸模糊"/><output>{{ theme.blur }} px</output></span>
+        </label>
+      </template>
       <label class="pref-line">
-        <span class="pref-heading"><PhSunDim weight="duotone"/>壁纸可读性</span>
+        <span class="pref-heading"><PhCircleHalf weight="duotone"/>壁纸遮罩</span>
         <input type="checkbox" class="pref-switch" v-model="readability.enabled"/>
       </label>
       <template v-if="readability.enabled">
@@ -271,14 +278,6 @@ const applyThemePack = (packId: ThemePackId) => {
           <span class="pref-scale"><input type="range" min="0" max="100" v-model.number="readabilityDesaturate"/><output>{{ readabilityDesaturate }}%</output></span>
         </label>
       </template>
-      <label class="pref-row">
-        <span class="pref-heading"><PhSparkle/>磨砂模糊度</span>
-        <span class="pref-scale"><input type="range" v-model.number="theme.blur" min="0" max="50"/><output>{{ theme.blur }} px</output></span>
-      </label>
-      <label class="pref-row">
-        <span class="pref-heading"><PhImage/>背景遮罩浓度</span>
-        <span class="pref-scale"><input type="range" v-model.number="theme.opacity" min="0" max="1" step="0.05"/><output>{{ Math.round(theme.opacity * 100) }}%</output></span>
-      </label>
     </section>
 
     <section class="pref-block">

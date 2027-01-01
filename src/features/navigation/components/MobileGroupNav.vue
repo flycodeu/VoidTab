@@ -44,7 +44,7 @@ watch([() => props.activeGroupId, () => props.groups.map(group => group.id)], re
       <button v-for="group in groups" :key="group.id" type="button"
               @click="emit('update:activeGroupId', group.id)"
               :title="group.title" :style="{'--group-color': group.iconColor || undefined}"
-              :aria-label="`切换到分组：${group.title}，${getWorkspaceTileCount(group)} 个项目`"
+              :aria-label="`切换到分组：${group.title}，${getWorkspaceTileCount(group, 'desktop')} 个项目`"
               :aria-current="activeGroupId === group.id ? 'page' : undefined">
         <component :is="resolvePhosphorIcon(group.icon, 'SquaresFour')" :size="21"
                    :weight="activeGroupId === group.id ? 'fill' : 'duotone'" aria-hidden="true"/>

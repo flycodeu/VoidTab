@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 - 2027-01-01
+
+- Create empty folders or start with one site. Moving the last site out keeps the folder.
+- Fit folder previews to their contents, show site names on larger tiles and adjust the folder background independently.
+- Preview drop positions for sites, cards and folders in mixed grids, including adjacent tiles and gaps between rows.
+- Remove the fixed wallpaper tint, choose desktop text colours from the image and restore the original image in one click.
+
 ## 1.1.0 - 2027-01-01
 
 - Mixed sites, folders and resizable cards in one responsive grid with live layout controls.

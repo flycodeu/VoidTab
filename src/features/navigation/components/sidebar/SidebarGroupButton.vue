@@ -18,7 +18,7 @@ const props = defineProps<{
 
 const store = useConfigStore();
 const IconComp = computed(() => resolvePhosphorIcon(props.group.icon, 'Folder'));
-const count = computed(() => getWorkspaceTileCount(props.group));
+const count = computed(() => getWorkspaceTileCount(props.group, 'desktop'));
 const dropHintId = computed(() => `group-${props.group.id}-drop-hint`);
 const groupButtonLabel = computed(() =>
     `${props.active ? '当前分组' : '打开分组'}：${props.group.title}，${count.value} 个项目`

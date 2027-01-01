@@ -144,6 +144,7 @@ export interface ThemeConfig {
     centerNav?: boolean;
     folderGrid?: 'auto' | '2x2' | '3x3';
     folderLabel?: 'bottom' | 'right';
+    folderOpacity?: number;
     homeBackground?: 'lake' | 'mist' | 'ink';
     wallpaperType?: 'image' | 'video' | '';
     mode: 'light' | 'dark' | 'system';

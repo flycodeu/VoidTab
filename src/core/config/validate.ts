@@ -432,6 +432,10 @@ const validateThemeForSave = (theme: RecordLike, errors: string[]) => {
         ['breathingDuration', 'theme.breathingDuration'],
     ].forEach(([key, label]) => requireNumberField(theme, key, label, errors));
 
+    if (hasDefinedField(theme, 'folderOpacity')) {
+        requireNumberField(theme, 'folderOpacity', 'theme.folderOpacity', errors);
+    }
+
     const siteCard = requireRecordField(theme, 'siteCard', errors);
     if (siteCard) {
         requireNumberField(siteCard, 'w', 'theme.siteCard.w', errors);

@@ -202,7 +202,7 @@ function openDesigner() {
         @move="moveTo"
         @delete="openDelete"
         @resize="resize"
-        @folder="mode => ui.folderDialog = {groupId: menu.groupId, siteId: menu.item?.id, mode}"
+        @folder="mode => ui.folderDialog = {groupId: menu.groupId, siteId: menu.type === 'site' ? menu.item.id : undefined, mode}"
         @folder-intent="folderIntent"
         @folder-preview="folderPreview"
         @shift-group="shiftGroup"

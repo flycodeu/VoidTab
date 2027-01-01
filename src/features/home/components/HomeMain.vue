@@ -56,7 +56,8 @@ const classicNav = computed(() => props.showSidebar && !props.isFocusMode ? prop
 const handleGlobalContextMenu = (e: MouseEvent) => {
   e.preventDefault();
   if (props.isFocusMode) return;
-  ui.openContextMenu(e, null, 'blank', props.activeGroupId);
+  const section = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-group-section-id]') : null;
+  ui.openContextMenu(e, null, 'blank', section?.dataset.groupSectionId || props.activeGroupId);
 };
 
 const handleBackgroundClick = (e: MouseEvent) => {

@@ -5,7 +5,7 @@ import type { ThemePackPreset } from './themePackPresets';
 
 // Fields that a theme pack is NEVER allowed to touch.
 const PRESERVED_KEYS = new Set([
-    'homeStyle', 'centerNav', 'homeBackground', 'folderGrid', 'folderLabel',
+    'homeStyle', 'centerNav', 'homeBackground', 'folderGrid', 'folderLabel', 'folderOpacity',
     'wallpaper',
     'wallpaperType',
     'customLogoUrl',
@@ -44,6 +44,8 @@ export function applyThemePackToTheme(
 ): void {
     const overrides = preset.themeOverride as unknown as Record<string, unknown>;
     for (const [key, value] of Object.entries(overrides)) {
+        // Keep an active photo or video at the user's chosen brightness and sharpness.
+        if (theme.wallpaper && (key === 'opacity' || key === 'blur' || key === 'readability')) continue;
         if (!PRESERVED_KEYS.has(key)) {
             if (key === 'readability' && value && typeof value === 'object') {
                 theme.readability = { ...(theme.readability as object ?? {}), ...(value as object) };

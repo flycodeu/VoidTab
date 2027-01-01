@@ -17,6 +17,7 @@ import type {SidebarPosition} from './core/config/types.ts';
 
 import ContextMenu from './features/context-menu/components/ContextMenu.vue';
 import WallpaperLayer from './app/shell/WallpaperLayer.vue';
+import type {WallpaperTone} from './core/wallpaper/appearance';
 import {railWidth} from './features/navigation/components/sidebar/railLayout';
 import DesktopActions from './features/navigation/components/DesktopActions.vue';
 import './features/home/modern.css';
@@ -53,6 +54,7 @@ const aiQuery = ref('');
 const initialTab = ref('');
 const advancedWidgets = ref(false);
 const modern = computed(() => store.config.theme.homeStyle === 'modern');
+const wallpaperTone = ref<WallpaperTone>('dark');
 const homeBackground = computed(() => store.config.theme.wallpaper ? 'custom' : store.config.theme.homeBackground || 'lake');
 const navPosition = computed(() => !store.config.theme.showSidebar ? 'none' :
     store.config.theme.centerNav ? 'center' : store.config.theme.sidebarPos);
@@ -325,6 +327,7 @@ onUnmounted(() => {
       v-else
       class="h-screen w-full relative overflow-hidden font-sans isolate"
       :data-background="modern ? homeBackground : undefined"
+      :data-wallpaper-tone="homeBackground === 'custom' ? wallpaperTone : undefined"
       :data-nav="modern ? navPosition : undefined"
       :style="{'--rail-width': railWidth(store.config.theme)+'px'}"
       :class="[
@@ -341,11 +344,7 @@ onUnmounted(() => {
     </Transition>
 
     <div v-show="!isTerminalOpen" class="w-full h-full relative">
-      <WallpaperLayer
-          :wallpaper="store.config.theme.wallpaper"
-          :blur="store.config.theme.blur"
-          :opacity="store.config.theme.opacity"
-      />
+      <WallpaperLayer @tone="wallpaperTone = $event"/>
 
       <div
           class="relative z-10 w-full h-full flex flex-col transition-all duration-500"

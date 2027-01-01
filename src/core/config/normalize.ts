@@ -16,6 +16,7 @@ import type {
     AudioConfig,
 } from './types';
 import type {SyncProfile} from '../sync/types';
+import {DEFAULT_FOLDER_OPACITY} from '../wallpaper/appearance';
 import {defaultConfig} from './default';
 import {LEGACY_CONFIG_VERSION} from './types';
 import {createLegacyBufferNote, normalizeMemoCategories, normalizeMemoNotes} from './memoNotes';
@@ -832,6 +833,7 @@ export function normalizeConfig(raw: any): ConfigV5 {
         flowGrid: normalizeFlowGrid(input.theme?.flowGrid),
         // Older profiles keep their original navigation and wallpaper until they opt in.
         homeStyle: input.theme?.homeStyle === 'modern' ? 'modern' : 'classic',
+        folderOpacity: clampInt(theme.folderOpacity ?? DEFAULT_FOLDER_OPACITY, 0, 100, DEFAULT_FOLDER_OPACITY),
         folderGrid: ['2x2', '3x3'].includes(input.theme?.folderGrid) ? input.theme.folderGrid : 'auto',
         folderLabel: input.theme?.folderLabel === 'right' ? 'right' : 'bottom',
         homeBackground: ['lake', 'mist', 'ink'].includes(input.theme?.homeBackground)

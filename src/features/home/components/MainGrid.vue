@@ -17,6 +17,7 @@ import TileHost from "./TileHost.vue";
 import AddCard from "./AddCard.vue";
 import GroupHeaderBar from "../../widgets/components/widget-panel/GroupHeaderBar.vue";
 import {useDeleteConfirm} from "../../confirm-delete/composables/useDeleteConfirm";
+import {planFlowDrop} from '../../../core/tiles/flowDrop';
 import {useFolderDrop} from "../composables/useFolderDrop";
 import EmptyState from "../../../shared/ui/EmptyState.vue";
 import {
@@ -90,9 +91,6 @@ const statsStore = useStateStore();
 const toast = useToast();
 const modern = computed(() => store.config.theme.homeStyle === 'modern');
 const moveTile = useSiteMove();
-const folderDrop = useFolderDrop();
-const mergePreview = folderDrop.preview;
-const insertion = folderDrop.insertion;
 const canvasItems = perGroup(desktopEntries);
 const layoutsOf = (item: LayoutItem) => item.tileType === 'folder' ? item.folder.layouts : item.layouts;
 const folderMembers = perGroup(group => {
@@ -154,7 +152,9 @@ const getGroupProfile = (group: LayoutGroup): LayoutProfileId =>
         ? profileOverrideByGroup.value[group.id] || activeLayoutProfile.value
         : activeLayoutProfile.value;
 
-const editInset = computed(() => props.isEditMode ? 34 : 0);
+const editPadding = 16;
+const editInset = computed(() => props.isEditMode ? 2 * (editPadding + 1) : 0);
+const flowTrailingCount = computed(() => Number(!modern.value) + Number(props.isEditMode));
 const flowWidth = computed(() => Math.max(1, hostWidth.value - editInset.value));
 const flowMetrics = computed(() => {
   const theme = store.config.theme;
@@ -308,8 +308,7 @@ const gridStyleOf = perGroup<CSSProperties>(group => {
   const metrics = getGroupMetrics(group);
   const flow = !isCanvasLayout(group);
   const sizes = flow ? modelValueOf(group).map(item => renderPlacements(group)[item.id]) : [];
-  if (!modern.value && flow) sizes.push({x:0,y:0,w:1,h:1});
-  if (props.isEditMode) sizes.push({x:0,y:0,w:1,h:1});
+  if (flow) for (let i=0; i<flowTrailingCount.value; i++) sizes.push({x:0,y:0,w:1,h:1});
   const cols = flow ? mixedColumns(sizes, metrics.cols) : metrics.cols;
   return {
     display: 'grid',
@@ -325,6 +324,7 @@ const gridStyleOf = perGroup<CSSProperties>(group => {
     justifyItems: 'stretch',
     alignItems: 'start',
     gridAutoFlow: 'row',
+    '--edit-padding': editPadding + 'px',
     '--grid-unit': `${metrics.unit}px`,
     '--grid-gap': `${metrics.gap}px`,
   };
@@ -1230,6 +1230,23 @@ const viewOnlyGroup = (gid: string) => ({
   put: false,
 });
 
+const dropPlan = computed(() => {
+  const {fromGroupId, item} = ui.dragState;
+  const group = visibleLayoutGroups.value.find(g => g.id === fromGroupId);
+  if (!item || !group || isCanvasLayout(group) || getSortKey(group) !== 'custom') return;
+  const metrics = getGroupMetrics(group);
+  const placements = renderPlacements(group);
+  const entries = modelValueOf(group).map(({id}) => ({id, ...placements[id]}));
+  return planFlowDrop(entries, item.id, {
+    ...metrics, rowHeight:Math.max(metrics.unit, minimumIconHeight.value),
+    align:alignment.value, inset:props.isEditMode ? editPadding : 0,
+    trailing:flowTrailingCount.value,
+  });
+});
+
+const folderDrop = useFolderDrop(() => dropPlan.value);
+const mergePreview = folderDrop.preview;
+const indicator = folderDrop.indicator;
 let dragGeneration = 0;
 const onDragStart = (event: any, group: LayoutGroup) => {
   const item = modelValueOf(group).find(entry => entry.id === event.item?.dataset.gridId);
@@ -1382,7 +1399,7 @@ const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site
               v-if="!isEditMode && (!modern || visibleLayoutGroups.length > 1)"
               :sortable="!isCanvasLayout(group)"
               :group-name="group.title"
-              :count="getWorkspaceTileCount(group)"
+              :count="canvasItems(group).length"
               :sort-key="isCanvasLayout(group) ? 'custom' : getSortKey(group)"
               @update:sortKey="(key) => store.updateGroupSort(group.id, key)"
               :key="`header-${group.id}`"
@@ -1495,9 +1512,11 @@ const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site
               :icon="PhSquaresFour"
               :actionIcon="PhPlus"
               title="这个分组还没有内容"
-              description="添加网站、卡片，或从其他分组移入网站。"
+              description="也可以从其他分组移入网站。"
               actionLabel="添加网站"
               secondaryActionLabel="添加卡片"
+              extraActionLabel="新建文件夹"
+              @extraAction="ui.folderDialog = {mode:'create', groupId:group.id}"
               :ariaLabel="`${group.title}分组为空`"
               @action="handleEmptyGroupAction(group.id)"
               @secondaryAction="emit('openWidgets', group.id)"
@@ -1534,7 +1553,6 @@ const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site
                 :data-single-column="getTileRenderPlacement(group,item).w===1 && (item.tileType==='site' || item.tileType==='folder') && store.config.theme.showIconName || undefined"
                 :data-folder-id="item.tileType==='folder' ? item.folder.id : undefined"
                 :data-site-id="item.tileType==='site' ? item.id : undefined"
-                :data-insert="insertion?.id===item.id ? insertion.side : undefined"
                 :class="[{ 'is-resizing':flowResize?.id===item.id, 'merge-target': mergePreview===item.id, 'arrange-mode': isEditMode, 'canvas-tile': isCanvasLayout(group), 'canvas-arrange-mode': isCanvasLayout(group) && isEditMode, 'canvas-selected': isSelectedCanvasTile(group, item) }, densityItemClass]"
                 role="listitem"
                 :tabindex="isEditMode ? 0 : undefined"
@@ -1629,6 +1647,8 @@ const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site
                   @keydown.space.prevent="openAddDialog(group.id)"
               />
             </div>
+            <div v-if="indicator?.groupId === group.id" class="drop-position" aria-hidden="true"
+                 :style="{left:indicator.left+'px',top:indicator.top+'px',width:indicator.width+'px',height:indicator.height+'px'}"/>
             </VueDraggable>
           </div>
         </div>
@@ -1682,9 +1702,15 @@ const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site
  * --------------------------------- */
 .group-settings{display:inline-flex;align-items:center;gap:6px;max-width:14em;padding:3px 5px;border-radius:7px}
 .group-settings:hover{background:var(--home-hover,#899aaa25)}
-.site-tile[data-insert]::before{position:absolute;content:"";width:3px;top:3px;bottom:4px;border-radius:2px;pointer-events:none;background:color-mix(in srgb,var(--accent-color),#fff 62%);box-shadow:0 0 0 1px var(--accent-color),0 1px 6px #07193355}
-.site-tile[data-insert=before]::before{left:calc(var(--grid-gap) / -2 - 1px)}
-.site-tile[data-insert=after]::before{right:calc(var(--grid-gap) / -2 - 1px)}
+.tile-lane {position:relative}
+.drop-position {
+  position:absolute;
+  z-index:21;
+  pointer-events:none;
+  border-radius:16px;
+  background:color-mix(in srgb,var(--accent-color) 18%,transparent);
+  box-shadow:inset 0 0 0 2px var(--accent-color),0 0 0 1px #fffd,0 3px 12px #06192330;
+}
 .merge-target{z-index:20}
 .merge-target .site-wrap{border-radius:20px;outline:2px solid white;background:color-mix(in srgb,var(--accent-color) 25%,#fff5);box-shadow:0 0 0 5px color-mix(in srgb,var(--accent-color) 78%,transparent)}
 .merge-hint{pointer-events:none;position:absolute;left:50%;transform:translateX(-50%);bottom:calc(100% + 11px);white-space:nowrap;background:var(--settings-panel,#fff);box-shadow:0 4px 18px #06203638;color:var(--text-primary);font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:11px;animation:fadeIn .15s ease-out}
@@ -1727,7 +1753,7 @@ const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site
   background: rgba(var(--accent-color-rgb), 0.06);
   border: 1px dashed rgba(var(--accent-color-rgb), 0.22);
   border-radius: 18px;
-  padding: 16px;
+  padding: var(--edit-padding);
 }
 
 /* neon 模式时编辑容器轻微发光 */

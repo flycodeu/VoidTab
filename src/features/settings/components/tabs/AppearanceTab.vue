@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {PhCheck, PhClock, PhDesktop, PhFolderSimple, PhFolders, PhImage, PhLayout, PhMagicWand,
+import {PhCheck, PhClock, PhDesktop, PhCircleHalf, PhFolderSimple, PhFolders, PhImage, PhLayout, PhMagicWand,
   PhSlidersHorizontal, PhSquaresFour, PhTextT, PhUploadSimple} from '@phosphor-icons/vue';
 import {useConfigStore} from '../../../../stores/useConfigStore';
 import AccentPicker from './AccentPicker.vue';
@@ -89,7 +89,7 @@ function selectStyle(value: typeof styles[number]['value']) {
         <h3 class="pref-heading"><PhFolders weight="duotone"/>文件夹预览</h3>
         <div class="pref-segment" role="group" aria-label="文件夹预览">
           <button v-for="item in folderGrids" :key="item.value" :aria-pressed="(theme.folderGrid ?? 'auto') === item.value"
-                  :title="item.value === 'auto' ? '4 个及以下显示 2×2，超过 4 个显示 3×3' : item.label"
+                  :title="item.value === 'auto' ? '按网站数量和可用空间自动排列' : item.value === '2x2' ? '最多预览 4 个网站' : '最多预览 9 个网站'"
                   @click="selectGrid(item.value)">
             <PhMagicWand v-if="item.value === 'auto'" size="18" weight="duotone"/>
             <span v-else class="mini-grid" aria-hidden="true" :class="{dense:item.value === '3x3'}">
@@ -114,6 +114,13 @@ function selectStyle(value: typeof styles[number]['value']) {
           </button>
         </div>
       </div>
+      <label class="pref-row">
+        <span class="pref-heading"><PhCircleHalf weight="duotone"/>文件夹底色浓度</span>
+        <span class="pref-scale">
+          <input type="range" min="0" max="100" v-model.number="theme.folderOpacity" aria-label="文件夹底色浓度"/>
+          <output>{{ theme.folderOpacity }}%</output>
+        </span>
+      </label>
     </section>
 
     <section class="pref-block">

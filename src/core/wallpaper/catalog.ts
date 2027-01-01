@@ -35,9 +35,13 @@ export async function wallpaperFor(choice: ImageChoice): Promise<string> {
     throw new Error('照片不可用');
 }
 
-export function setImageWallpaper(theme: ThemeConfig, wallpaper: string) {
+export function setMediaWallpaper(theme: ThemeConfig, wallpaper: string, wallpaperType: 'image' | 'video') {
     // The bundled scene ignores blur/opacity, so don't start the first photo
     // with its legacy 20px blur. Preserve subsequent user adjustments.
     if (!theme.wallpaper) Object.assign(theme, {blur: 0, opacity: 1});
-    Object.assign(theme, {wallpaper, wallpaperType: 'image'});
+    Object.assign(theme, {wallpaper, wallpaperType});
+}
+
+export function setImageWallpaper(theme: ThemeConfig, wallpaper: string) {
+    setMediaWallpaper(theme, wallpaper, 'image');
 }

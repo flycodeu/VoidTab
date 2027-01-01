@@ -1,23 +1,30 @@
 /* The wallpaper sets foreground contrast independently from the panel theme. */
-.modern-home {
+.modern-home,
+[data-wallpaper-tone="dark"] {
+    --folder-tint: #0c1b31;
+    --folder-edge: #ffffff30;
     --home-ink: #fff;
     --home-panel: rgb(12 40 55 / .72);
     --home-border: #ffffff32;
     --home-hover: #f1ffff22;
     --home-text-shadow: 0 1px 3px #031924de, 0 1px 8px #031924e5, 0 1px 17px #041723ac;
+}
+.modern-home {
     font-family: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
     text-shadow: none;
 }
-.modern-home[data-background="mist"],html.light .modern-home[data-background="custom"] {
+.modern-home[data-background="mist"],
+[data-wallpaper-tone="light"] {
+    --folder-tint: #eff6ff;
+    --folder-edge: #ffffff55;
     --home-ink: #173644;
     --home-panel: rgb(255 255 255 / .85);
     --home-border: #17364418;
     --home-hover: #1e485617;
     --home-text-shadow: none;
 }
-.modern-home[data-background="custom"] .wallpaper-layer:after {
-    content:""; position:absolute; inset:0;
-    background:color-mix(in srgb,var(--home-panel) 40%,transparent);
+[data-wallpaper-tone="light"] {
+    --home-text-shadow: 0 1px 4px #ffffff8a;
 }
 .modern-home[data-background="lake"] .wallpaper-layer {
     background:linear-gradient(to bottom,#081e2905 10%,#0923320c 36%,#0a243352 66%,#0417220f 86%,#02152047),
@@ -49,7 +56,8 @@
 .modern-home .bookmark-icon .truncate {letter-spacing:.1px}
 .modern-home .bookmark-icon .mt-1 {margin-top:5px}
 .modern-home .bookmark-icon .site-icon-container img {object-fit:contain}
-.modern-home .desktop-grid .site-card .card-shell {background:var(--home-panel);border-color:var(--home-border)}
+.modern-home .desktop-grid .site-card .card-shell,
+[data-wallpaper-tone] .classic-grid .site-card .card-shell {background:var(--home-panel);border-color:var(--home-border)}
 .modern-home .desktop-grid .site-card:hover .card-shell {border-color:var(--accent-color)}
 .modern-home .desktop-main {
     --main-top:clamp(48px,calc(7svh + 7px),102px);
@@ -84,7 +92,8 @@
 .modern-home .desktop-grid .btn-primary {background:var(--accent-color);color:var(--accent-ink);box-shadow:none}
 .modern-home .desktop-grid .btn-secondary {background:var(--home-hover);color:var(--home-ink)}
 .modern-home .desktop-grid .group-summary {margin:0 auto 20px}
-.modern-home .desktop-grid .group-summary :is(h2,h3,span,button) {color:var(--home-ink);text-shadow:var(--home-text-shadow)}
+.modern-home .desktop-grid .group-summary :is(h2,h3,span,button),
+[data-wallpaper-tone] .classic-grid .group-summary > div > :is(h2,span,button) {color:var(--home-ink);text-shadow:var(--home-text-shadow)}
 .modern-home .desktop-grid .group-summary .absolute :is(button,span) {color:white;text-shadow:none}
 .modern-home .desktop-grid .group-summary h2 {font-size:17px}
 .modern-home .desktop-grid .group-edit-title .is-canvas{color:var(--accent-ink);background:var(--accent-color)}

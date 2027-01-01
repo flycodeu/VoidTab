@@ -98,7 +98,7 @@ function tabKey(event: KeyboardEvent, current: Page, choices: readonly Page[], p
 </script>
 
 <template>
-  <div v-if="show" class="preferences" :class="{previewing: ui.gridPreview}" data-modal="1"
+  <div v-if="show" class="preferences" :class="{previewing: ui.gridPreview || page==='theme' || page==='appearance'}" data-modal="1"
        @click.self="!ui.gridPreview && emit('close')" @wheel.stop="scrollPreview">
     <section ref="dialog" role="dialog" aria-modal="true" :aria-label="ui.gridPreview ? '调整图标布局' : '设置'" tabindex="-1"
              :class="{sheet: !ui.gridPreview}">

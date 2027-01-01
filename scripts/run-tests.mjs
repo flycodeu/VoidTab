@@ -4478,6 +4478,131 @@ test('V6 folders round-trip through backups, repair invalid references and merge
   `);
 });
 
+test('mixed desktop accepts empty middle cells and predicts the saved folder and card positions', async () => {
+  await runBundledTypeScript('flow-drop-holes', `
+    import assert from 'node:assert/strict';
+    import {planFlowDrop} from '../../../src/core/tiles/flowDrop.ts';
+    import {createWorkspace,createSiteTile,createComponentTile} from '../../../src/core/tiles/tileAccess.ts';
+    import {desktopEntries,insertDesktopEntry} from '../../../src/core/tiles/mixedGrid.ts';
+    import {normalizeConfigV6} from '../../../src/core/config/v6.ts';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    const options = {cols:16,unit:90,rowHeight:90,gap:28,rowGap:24,inset:0,trailing:0,align:'center'};
+    const site = id => createSiteTile({id,title:id,url:'https://'+id+'.test/'});
+    for (const useCard of [false,true]) {
+      const tiles = Array.from({length:26},(_,i)=>site('s'+i));
+      const folders = [0,1,2,18,30,31,32].map((flowIndex,i)=>({id:'f'+i,title:'group'+i,flowIndex,flowSize:{w:2,h:2}}));
+      const id = useCard ? 'calendar' : 'folder:f3';
+      if (useCard) {
+        folders.splice(3,1);
+        tiles.splice(15,0,createComponentTile('calendar',{id}));
+      }
+      tiles.push({...site('hidden'),folderId:'f4'});
+      const group = createWorkspace({id:'qa',title:'desktop',tiles,folders});
+      const entries = desktopEntries(group).map(t=>({id:t.id,...(t.tileType==='folder'?t.folder.flowSize:t.layouts.desktop)}));
+      const plan = planFlowDrop(entries,id,options);
+      assert.equal(entries[18].id,id);
+      assert.equal(plan.onItem(id,.3,1860),undefined);
+      assert.equal(plan.onItem('hidden',0,1860),undefined);
+      assert.deepEqual(plan.inSpace(1220,275,1860).bounds,{left:1062,top:114,width:208,height:204});
+      const blank = plan.inSpace(699,385,1860);
+      assert.deepEqual(blank.bounds,{left:590,top:228,width:208,height:204});
+      assert.deepEqual(blank.edge,{id:'s25',side:'before'});
+      assert.equal(insertDesktopEntry(group,id,blank.edge.id,blank.edge.side),true);
+      const cfg = migrateV5ToV6(structuredClone(defaultConfig),{deviceId:'flow-drop-test',migratedAt:1}).config;
+      cfg.layout = [group];
+      const saved = normalizeConfigV6(JSON.parse(JSON.stringify(cfg))).layout[0];
+      assert.equal(desktopEntries(saved)[28].id,id);
+      assert.equal(saved.tiles.find(t=>t.id==='hidden').folderId,'f4');
+      assert.equal(desktopEntries(saved).length,entries.length);
+    }
+  `, {'.vue':'empty'});
+});
+
+test('flow drop handles adjacent targets, alignment, edit padding, gaps and short groups', async () => {
+  await runBundledTypeScript('flow-drop-neighbors', `
+    import assert from 'node:assert/strict';
+    import {planFlowDrop} from '../../../src/core/tiles/flowDrop.ts';
+    const m = {cols:10,unit:60,rowHeight:76,gap:12,rowGap:30,inset:16,trailing:0,align:'center'};
+    const items = ['a','b','c'].map(id=>({id,w:1,h:1}));
+    assert.equal(planFlowDrop(items,'missing',m),undefined);
+    assert.equal(planFlowDrop(items.slice(0,1),'a',m),undefined);
+    const plan = planFlowDrop(items,'b',m);
+    assert.equal(plan.inSpace(250,54,500),undefined);
+    assert.deepEqual(plan.onItem('a',.34,500),{edge:{id:'a',side:'before'},bounds:{left:148,top:16,width:60,height:76}});
+    assert.deepEqual(plan.onItem('c',-.38,500),{edge:{id:'c',side:'after'},bounds:{left:292,top:16,width:60,height:76}});
+    assert.deepEqual(plan.inSpace(482,54,500).edge,{id:'c',side:'after'});
+    const big = {id:'large',w:2,h:2};
+    const narrow = planFlowDrop([...items,big],'large',{...m,cols:2,align:'left'});
+    assert.deepEqual(narrow.onItem('a',0,164).bounds,{left:16,top:16,width:132,height:182});
+    assert.deepEqual(narrow.onItem('b',0,164).bounds,{left:16,top:122,width:132,height:182});
+    const short = planFlowDrop([big,...items],'large',{...m,align:'right',trailing:1});
+    assert.deepEqual(short.onItem('c',0,500).bounds,{left:352,top:16,width:132,height:182});
+    assert.deepEqual(short.onItem('a',0,500).bounds,{left:280,top:16,width:132,height:182});
+  `);
+});
+
+test('desktop folders start empty or with one site and survive moving the last member out', async () => {
+  await runBundledTypeScript('empty-desktop-folders', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {buildConfigV6SyncPayload,restoreConfigV6FromSyncExport} from '../../../src/core/sync/v6Channel.ts';
+    import {createWorkspace,createSiteTile,createComponentTile,getWorkspaceTileCount} from '../../../src/core/tiles/tileAccess.ts';
+    import {moveIntoGroup,saveFolder,sitesIn,suggestFolderName} from '../../../src/core/tiles/siteFolders.ts';
+    import {desktopEntries,createDesktopFolder,insertDesktopEntry} from '../../../src/core/tiles/mixedGrid.ts';
+    const site = id => createSiteTile({id,title:id,url:'https://'+id+'.test/'});
+    const ids = group => desktopEntries(group).map(e=>e.id);
+    const cfg = normalizeConfigV6(migrateV5ToV6(JSON.parse(JSON.stringify(defaultConfig)),{deviceId:'test',migratedAt:1}).config);
+    const roundTrip = g => {
+      cfg.layout=[g];
+      const normalized = normalizeConfigV6(JSON.parse(JSON.stringify(cfg)));
+      assert.ok(validateConfigForSaveV6(normalized).ok);
+      const saved = restoreConfigV6FromSyncExport(JSON.parse(buildConfigV6SyncPayload(normalized))).layout[0];
+      assert.deepEqual(ids(saved),ids(g));
+      assert.equal(getWorkspaceTileCount(saved,'desktop'),ids(g).length);
+      return saved;
+    };
+    const blank = createWorkspace({id:'blank',title:'空白',tiles:[]});
+    assert.ok(createDesktopFolder(blank,{id:'empty', title:suggestFolderName(blank)},[]));
+    assert.deepEqual(ids(roundTrip(blank)),['folder:empty']);
+    assert.equal(suggestFolderName(blank),'新建文件夹 2');
+
+    const g = createWorkspace({id:'home',title:'常用',tiles:[site('a'),site('b'),createComponentTile('calendar',{id:'cal'}),site('c')]});
+    assert.ok(createDesktopFolder(g,{id:'empty', title:'待整理'},[]));
+    assert.deepEqual(ids(g),['a','b','cal','c','folder:empty']);
+    assert.ok(insertDesktopEntry(g,'folder:empty','c','before'));
+    assert.ok(createDesktopFolder(g,{id:'solo',title:'单个'},['b'],'b'));
+    assert.deepEqual(ids(g),['a','folder:solo','cal','folder:empty','c']);
+    assert.deepEqual(sitesIn(roundTrip(g),'solo').map(s=>s.id),['b']);
+    assert.equal(createDesktopFolder(g,{id:'duplicate',title:'待整理'},['a']),false);
+    assert.ok(moveIntoGroup(g,g,'a','empty'));
+    assert.deepEqual(ids(g),['folder:solo','cal','folder:empty','c']);
+    assert.ok(moveIntoGroup(g,g,'a'));
+    assert.deepEqual(ids(g),['folder:solo','a','cal','folder:empty','c']);
+    assert.ok(moveIntoGroup(g,g,'b','empty'));
+    assert.deepEqual(sitesIn(g,'solo'),[]);
+    assert.ok(saveFolder(g,{id:'solo',title:'组合'},['a','b'],[],false));
+    assert.deepEqual(sitesIn(g,'empty'),[]);
+    assert.deepEqual(sitesIn(g,'solo').map(s=>s.id),['a','b']);
+    assert.deepEqual(ids(g),['folder:solo','cal','folder:empty','c']);
+    assert.ok(saveFolder(g,{id:'solo',title:'组合'},[],['a','b'],false));
+    assert.ok(moveIntoGroup(g,g,'c','empty'));
+    assert.ok(moveIntoGroup(g,g,'c'));
+    const restored = roundTrip(g);
+    assert.deepEqual(ids(restored),['folder:solo','a','b','cal','folder:empty','c']);
+    assert.deepEqual(restored.folders.map(f=>f.title),['待整理','组合']);
+    assert.deepEqual(sitesIn(restored).map(s=>s.id),['a','b','c']);
+    const canvas = createWorkspace({id:'canvas',title:'画布',tiles:[site('p')]});
+    canvas.workspaceLayout.mode='canvas';
+    canvas.tiles[0].layouts={desktop:{x:3,y:2,w:2,h:2},mobile:{x:1,y:0,w:1,h:1}};
+    assert.ok(createDesktopFolder(canvas,{id:'pin',title:'位置'},['p']));
+    assert.deepEqual(canvas.folders[0].layouts,canvas.tiles[0].layouts);
+    assert.notEqual(canvas.folders[0].layouts.desktop,canvas.tiles[0].layouts.desktop);
+  `,{'.vue':'empty'});
+});
+
 test('mixed grid keeps folder members hidden and preserves manual order, spans and canvas profiles', async () => {
   await runBundledTypeScript('mixed-grid', `
     import assert from 'node:assert/strict';
@@ -4486,8 +4611,8 @@ test('mixed grid keeps folder members hidden and preserves manual order, spans a
     import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
     import {buildConfigV6SyncPayload,restoreConfigV6FromSyncExport} from '../../../src/core/sync/v6Channel.ts';
     import {createWorkspace,createSiteTile,createComponentTile} from '../../../src/core/tiles/tileAccess.ts';
-    import {saveFolder,sitesIn} from '../../../src/core/tiles/siteFolders.ts';
-    import {desktopEntries,insertDesktopEntry,positionMergedFolder,fitSize,mixedColumns} from '../../../src/core/tiles/mixedGrid.ts';
+    import {sitesIn} from '../../../src/core/tiles/siteFolders.ts';
+    import {desktopEntries,insertDesktopEntry,createDesktopFolder,fitSize,mixedColumns} from '../../../src/core/tiles/mixedGrid.ts';
     const site = id => createSiteTile({id,title:id,url:'https://'+id+'.test/'});
     const group = createWorkspace({id:'home',title:'常用',tiles:[site('a'),createComponentTile('calendar',{id:'c'}),site('b'),site('d'),site('e')]});
     const ids = group => desktopEntries(group).map(e=>e.id);
@@ -4498,9 +4623,7 @@ test('mixed grid keeps folder members hidden and preserves manual order, spans a
     assert.equal(legacy.tiles[0].id,'cal');
     assert.ok(insertDesktopEntry(legacy,'cal','3','after'));
     assert.deepEqual(ids(legacy),['1','2','3','cal']);
-    const initial = desktopEntries(group);
-    saveFolder(group,{id:'one',title:'日常'},['a','d'],[],true);
-    positionMergedFolder(group,initial,'a','d','one');
+    assert.ok(createDesktopFolder(group,{id:'one',title:'日常'},['a','d'],'d'));
     assert.deepEqual(ids(group),['c','b','folder:one','e']);
     assert.ok(insertDesktopEntry(group,'folder:one','c','before'));
     assert.ok(insertDesktopEntry(group,'c','b','after'));
@@ -4875,6 +4998,30 @@ test('a delayed storage refresh cannot roll back a newly saved appearance', asyn
   `);
 });
 
+test('folder previews fit actual sites, preserve desktop-independent limits and center sparse rows', async () => {
+  await runBundledTypeScript('folder-previews', `
+    import assert from 'node:assert/strict';
+    import {folderPreviewLayout as plan} from '../../../src/core/tiles/siteFolders.ts';
+    assert.deepEqual(plan(0), {cols:1,rows:1,visible:0,remaining:0});
+    assert.deepEqual(plan(1,'3x3'), {cols:1,rows:1,visible:1,remaining:0});
+    assert.deepEqual(plan(2,'2x2',218,192), {cols:2,rows:1,visible:2,remaining:0});
+    assert.deepEqual(plan(2,'3x3',62,170), {cols:1,rows:2,visible:2,remaining:0});
+    assert.deepEqual(plan(3,'auto',190,190), {cols:2,rows:2,visible:3,remaining:0});
+    assert.deepEqual(plan(5,'auto',190,190), {cols:3,rows:2,visible:5,remaining:0});
+    assert.deepEqual(plan(12,'2x2',260,58), {cols:4,rows:1,visible:4,remaining:8});
+    assert.deepEqual(plan(12,'3x3',210,210), {cols:3,rows:3,visible:9,remaining:3});
+    for (const [w,h] of [[52,52],[224,55],[60,224],[362,158],[0,0]]) {
+      for (let n=0;n<=30;n++) {
+        const {cols,rows,visible,remaining}=plan(n,'auto',w,h);
+        assert.equal(visible,Math.min(n,9));
+        assert.equal(visible+remaining,n);
+        assert.ok(cols*rows>=visible && rows>=1 && cols>=1);
+        if (visible) assert.ok((rows-1)*cols<visible);
+      }
+    }
+  `);
+});
+
 test('account vault preserves legacy notes and isolates multiple logins per tile', async () => {
   await runBundledTypeScript('private-account-notes', `
     import assert from 'node:assert/strict';
@@ -5101,6 +5248,80 @@ test('password expiry checks the latest copy twice and leaves later or unreadabl
     assert.equal(await attempt(()=>({text,html})),true);
     assert.equal(clears,1);
   `);
+});
+
+test('wallpaper appearance follows the photo, respects original colours and leaves folder opacity independent', async () => {
+  await runBundledTypeScript('wallpaper-appearance', `
+    import assert from 'node:assert/strict';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    import {wallpaperAppearance,restoreOriginalWallpaper} from '../../../src/core/wallpaper/appearance.ts';
+    import {setMediaWallpaper} from '../../../src/core/wallpaper/catalog.ts';
+    import {applyThemePackToTheme} from '../../../src/core/theme/applyThemePack.ts';
+    import {themePackPresets} from '../../../src/core/theme/themePackPresets.ts';
+    const {theme} = normalizeConfig({});
+    setMediaWallpaper(theme,'./wallpapers/lantern.webp','image');
+    theme.mode='light';
+    const night=wallpaperAppearance(theme,.18);
+    assert.equal(night.tone,'dark');
+    assert.ok(night.mask.startsWith('rgba(0,0,0,'));
+    theme.mode='dark';
+    assert.deepEqual(wallpaperAppearance(theme,.18),night);
+    assert.equal(wallpaperAppearance(theme,.85).tone,'light');
+    assert.equal(wallpaperAppearance(theme).tone,'dark');
+    theme.readability.strength=0;
+    assert.equal(wallpaperAppearance(theme,.18).mask,'transparent');
+    Object.assign(theme.readability,{mode:'lighten',strength:100,blur:7,desaturate:20});
+    assert.equal(wallpaperAppearance(theme,.44).mask,'rgba(255,255,255, 0.35)');
+    assert.equal(wallpaperAppearance(theme,.44).tone,'light');
+    theme.readability.mode='darken';
+    assert.equal(wallpaperAppearance(theme,.8).tone,'dark');
+    theme.readability.tint='#8AF';
+    assert.equal(wallpaperAppearance(theme,.24).mask,'rgba(136,170,255, 0.35)');
+    theme.opacity=.5;
+    theme.blur=10;
+    theme.folderOpacity=0;
+    assert.equal(wallpaperAppearance(theme,.85).tone,'dark');
+    restoreOriginalWallpaper(theme);
+    assert.deepEqual(wallpaperAppearance(theme,.18),{tone:'dark',mask:'transparent',brightness:1,blur:0,desaturate:0});
+    assert.equal(theme.blur,0);
+    assert.equal(theme.wallpaper,'./wallpapers/lantern.webp');
+    for (const preset of themePackPresets) {
+      applyThemePackToTheme(theme,preset);
+      assert.equal(theme.opacity,1);
+      assert.equal(theme.blur,0);
+      assert.equal(theme.readability.enabled,false);
+      assert.equal(theme.folderOpacity,0);
+    }
+    const fresh=normalizeConfig({}).theme;
+    setMediaWallpaper(fresh,'idb:demo','video');
+    assert.equal(fresh.blur,0);
+    assert.equal(fresh.opacity,1);
+    assert.equal(fresh.wallpaperType,'video');
+  `);
+});
+
+test('folder background intensity validates, syncs and retains zero across V6 reload', async () => {
+  await runBundledTypeScript('folder-background', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6,validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {hashConfig} from '../../../src/core/sync/hash.ts';
+    import {buildConfigV6SyncPayload,restoreConfigV6FromSyncExport} from '../../../src/core/sync/v6Channel.ts';
+    const legacy = migrateV5ToV6(JSON.parse(JSON.stringify(defaultConfig)),{deviceId:'test',migratedAt:1}).config;
+    delete legacy.theme.folderOpacity;
+    const original=normalizeConfigV6(legacy);
+    const hash=hashConfig(original);
+    assert.equal(original.theme.folderOpacity,32);
+    for(const [input,expected] of [[-1,0],[0,0],['22',22],[100,100],[110,100],['bad',32]]) {
+      const cfg=normalizeConfigV6({...original,theme:{...original.theme,folderOpacity:input}});
+      assert.equal(cfg.theme.folderOpacity,expected);
+      assert.ok(validateConfigForSaveV6(cfg).ok);
+      assert.equal(hashConfig(cfg)===hash, expected===32);
+      const restored=restoreConfigV6FromSyncExport(JSON.parse(buildConfigV6SyncPayload(cfg)));
+      assert.equal(restored.theme.folderOpacity,expected);
+    }
+  `,{'.vue':'empty'});
 });
 
 test('bundled wallpaper choices survive reload and work in both photo pickers', async () => {

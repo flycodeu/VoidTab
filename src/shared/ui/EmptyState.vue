@@ -11,6 +11,7 @@ const props = withDefaults(defineProps<{
   actionLabel?: string
   actionIcon?: any
   secondaryActionLabel?: string
+  extraActionLabel?: string
   ariaLabel?: string
   live?: 'off' | 'polite' | 'assertive'
 }>(), {
@@ -27,6 +28,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   action: []
   secondaryAction: []
+  extraAction: []
 }>()
 
 const IconComponent = computed(() => props.icon)
@@ -55,7 +57,7 @@ const resolvedAriaLabel = computed(() => props.ariaLabel || props.title)
 
     <p :id="descriptionId" class="empty-description">{{ description }}</p>
 
-    <div v-if="actionLabel || secondaryActionLabel" class="empty-actions">
+    <div v-if="actionLabel || secondaryActionLabel || extraActionLabel" class="empty-actions">
       <button
         v-if="actionLabel"
         @click="emit('action')"
@@ -73,6 +75,10 @@ const resolvedAriaLabel = computed(() => props.ariaLabel || props.title)
         :aria-label="secondaryActionLabel"
       >
         <span>{{ secondaryActionLabel }}</span>
+      </button>
+
+      <button v-if="extraActionLabel" type="button" class="btn btn-secondary" @click="emit('extraAction')">
+        {{ extraActionLabel }}
       </button>
     </div>
 

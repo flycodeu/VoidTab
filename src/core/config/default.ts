@@ -1,3 +1,4 @@
+import {DEFAULT_FOLDER_OPACITY} from '../wallpaper/appearance';
 import {iconDensityPresets} from '../theme/densityPresets';
 import type {ConfigV5} from './types';
 import {buildTemplateLayout} from '../templates/presets';
@@ -41,6 +42,7 @@ export const defaultConfig: ConfigV5 = {
         centerNav: true,
         folderGrid: 'auto',
         folderLabel: 'bottom',
+        folderOpacity: DEFAULT_FOLDER_OPACITY,
         homeBackground: 'lake',
         sidebarWidth: 54,
         sidebarOpacity: 40,

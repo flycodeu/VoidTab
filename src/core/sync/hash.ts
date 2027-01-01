@@ -2,6 +2,8 @@
 // FNV-1a 32-bit hash for config conflict detection.
 // Non-cryptographic — for content equality checks only.
 
+import {DEFAULT_FOLDER_OPACITY} from '../wallpaper/appearance';
+
 const FNV_PRIME = 0x01000193;
 const FNV_OFFSET = 0x811c9dc5;
 
@@ -69,6 +71,7 @@ export function hashConfig(config: {
             centerNav: theme.centerNav,
             folderGrid: theme.folderGrid,
             folderLabel: theme.folderLabel,
+            ...(theme.folderOpacity != null && theme.folderOpacity !== DEFAULT_FOLDER_OPACITY ? {folderOpacity: theme.folderOpacity} : {}),
             showIconName: theme.showIconName,
             showWidgetName: theme.showWidgetName,
             showAllGroupsInMain: theme.showAllGroupsInMain,

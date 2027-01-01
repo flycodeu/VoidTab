@@ -1,5 +1,5 @@
 import type {ConfigV6} from '../config/types.ts';
-import type {ComponentTile, ExternalTileType, GridPlacement, RevisionStamp, SiteTile, TileInstance, Workspace} from './contracts.ts';
+import type {ComponentTile, ExternalTileType, GridPlacement, RevisionStamp, SiteFolder, SiteTile, TileInstance, Workspace} from './contracts.ts';
 import {cloneDefaultWorkspaceLayout, MAX_TILE_SPAN} from './gridMetrics.ts';
 import {normalizeTileStyleOverride} from './style.ts';
 import {getLegacyBuiltinWidgetType, isExternalTileType, toBuiltinTileType} from './tileType.ts';
@@ -57,8 +57,36 @@ export function findTileIndex(workspace: Workspace | undefined, tileId: string) 
     return workspace?.tiles.findIndex((tile) => tile.id === tileId) ?? -1;
 }
 
-export function getWorkspaceTileCount(workspace: Workspace) {
-    return workspace.tiles.length;
+export type FolderEntry = {tileType: 'folder'; id: string; folder: SiteFolder};
+export type DesktopEntry = TileInstance | FolderEntry;
+export const onDesktop = (tile: TileInstance) => tile.tileType !== 'site' || !tile.folderId;
+
+// Folder entries are a view over workspace metadata. They never become tiles,
+// so search, sync and the widget host keep seeing exactly one copy of each site.
+export function desktopEntries(group: Workspace): DesktopEntry[] {
+    const loose = group.tiles.filter(onDesktop);
+    if (!group.folders?.length) return loose;
+    const ids = new Set(group.tiles.map(tile => tile.id));
+    const folders = group.folders.map((folder, i) => {
+        let id = 'folder:' + folder.id;
+        while (ids.has(id)) id = ':' + id;
+        ids.add(id);
+        return {index:folder.flowIndex ?? i, entry:{id, folder, tileType:'folder' as const}};
+    }).sort((a,b) => a.index - b.index);
+    let i = 0, j = 0;
+    const result: DesktopEntry[] = [];
+    while (i < loose.length || j < folders.length) {
+        if (j < folders.length && (i === loose.length || folders[j].index <= result.length)) {
+            result.push(folders[j++].entry);
+        } else result.push(loose[i++]);
+    }
+    return result;
+}
+
+export function getWorkspaceTileCount(workspace: Workspace, scope: 'all' | 'desktop' = 'all') {
+    if (scope === 'all' || !workspace.folders?.length) return workspace.tiles.length;
+    return workspace.tiles.reduce((count, tile) =>
+        count + Number(onDesktop(tile)), workspace.folders.length);
 }
 
 export function isSiteTile(tile: TileInstance): tile is SiteTile {

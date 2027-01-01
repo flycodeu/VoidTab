@@ -28,9 +28,8 @@ export function applyThemeToDom(theme: any) {
         .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
     html.style.setProperty('--accent-ink', 0.2126*r + 0.7152*g + 0.0722*b > 0.179 ? '#080e12' : '#fff');
 
-    //  blur/opacity/wallpaper（你已有变量体系）
+    // Dialog backdrops use their own opacity, independent of wallpaper brightness.
     html.style.setProperty('--glass-blur', `${theme.blur ?? 40}px`);
-    html.style.setProperty('--overlay-alpha', `${theme.opacity ?? 0.55}`);
 
     const wp = (theme.wallpaper || '').trim();
     if (wp) html.style.setProperty('--user-wallpaper', `url("${wp}")`);

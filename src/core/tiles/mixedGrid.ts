@@ -1,31 +1,8 @@
 import type {SiteFolder, TileInstance, TileSize, Workspace} from './contracts';
-import {touchWorkspace} from './siteFolders';
-
-export type FolderEntry = {tileType: 'folder'; id: string; folder: SiteFolder};
-export type DesktopEntry = TileInstance | FolderEntry;
-export const onDesktop = (tile: TileInstance) => tile.tileType !== 'site' || !tile.folderId;
-
-// Folder entries are a view over workspace metadata. They never become tiles,
-// so search, sync and the widget host keep seeing exactly one copy of each site.
-export function desktopEntries(group: Workspace): DesktopEntry[] {
-    const loose = group.tiles.filter(onDesktop);
-    if (!group.folders?.length) return loose;
-    const ids = new Set(group.tiles.map(tile => tile.id));
-    const folders = group.folders.map((folder, i) => {
-        let id = 'folder:' + folder.id;
-        while (ids.has(id)) id = ':' + id;
-        ids.add(id);
-        return {index:folder.flowIndex ?? i, entry:{id, folder, tileType:'folder' as const}};
-    }).sort((a,b) => a.index - b.index);
-    let i = 0, j = 0;
-    const result: DesktopEntry[] = [];
-    while (i < loose.length || j < folders.length) {
-        if (j < folders.length && (i === loose.length || folders[j].index <= result.length)) {
-            result.push(folders[j++].entry);
-        } else result.push(loose[i++]);
-    }
-    return result;
-}
+import {normalizeLayouts} from './gridMetrics';
+import {saveFolder, touchWorkspace} from './siteFolders';
+import {desktopEntries, onDesktop, type DesktopEntry} from './tileAccess';
+export {desktopEntries, onDesktop, type DesktopEntry, type FolderEntry} from './tileAccess';
 
 // Preserve the authored order across additions, including trailing folders and
 // canvas profiles whose last occupied row differs from desktop.
@@ -82,14 +59,29 @@ function writeDesktopOrder(group: Workspace, entries: DesktopEntry[]) {
     touchWorkspace(group);
 }
 
-// Preserve the target's place even when the source was to its left. Existing
-// folder thumbnails may also need to move one cell back.
-export function positionMergedFolder(group: Workspace, order: DesktopEntry[], source: string, target: string, id:string) {
-    const current = desktopEntries(group);
-    const folder = current.find(entry => entry.tileType === 'folder' && entry.folder.id === id);
-    if (!folder) return;
-    const entries = order.filter(e => e.id !== source).map(e => e.id === target ? folder : e);
-    if (entries.length === current.length && entries.includes(folder)) writeDesktopOrder(group,entries);
+// An empty folder goes last. A selection replaces the first loose member,
+// or the drop target when merging. Moving a member out of another folder
+// keeps that folder in place, even when it becomes empty.
+export function createDesktopFolder(group: Workspace, folder: SiteFolder, selected: string[], anchorId?: string) {
+    const order = desktopEntries(group);
+    const wanted = new Set(selected);
+    const members = order.filter(entry => entry.tileType === 'site' && wanted.has(entry.id));
+    const anchor = members.find(entry => entry.id === anchorId) ?? members[0];
+    if (!saveFolder(group, folder, selected, [], true)) return false;
+
+    const created = group.folders!.find(f => f.id === folder.id)!;
+    let index = 0;
+    for (const entry of order) {
+        if (entry === anchor) created.flowIndex = index++;
+        else if (entry.tileType === 'folder') entry.folder.flowIndex = index++;
+        else if (onDesktop(entry)) index++;
+    }
+    if (!anchor) created.flowIndex = index;
+    if (anchor?.tileType === 'site' && group.workspaceLayout.mode === 'canvas') {
+        created.layouts = normalizeLayouts(anchor.layouts);
+    }
+    group.workspaceLayout.manualOrder = true;
+    return true;
 }
 
 export function fitSize(size:TileSize, cols:number):TileSize {

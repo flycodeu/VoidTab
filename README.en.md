@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.md)
 
-[![Version](https://img.shields.io/badge/version-1.1.0-0ea5e9)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.1-0ea5e9)](./CHANGELOG.md)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org)
 [![Vite](https://img.shields.io/badge/Vite-6.x-646CFF?logo=vite&logoColor=white)](https://vitejs.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -14,8 +14,11 @@ VoidTab is a browser new-tab extension built with Vue 3, TypeScript, and Manifes
 ### Using the new home page
 
 - Existing profiles keep the classic layout. Preview the new layout under Appearance and switch back with Undo.
-- Use **+** to create groups and folders. With manual sorting in the automatic layout, drag one shortcut onto the center of another to create a folder. Drop beside it to reorder, or on an existing folder to move it there. Select a folder title to manage its name and sites.
-- Set folder previews to automatic, 2×2 or 3×3 and choose bottom or right labels in appearance settings. Scroll over the group bar to switch groups directly, or scroll past a desktop page boundary. Card backup and restore are in **Advanced**.
+- Use **+** to create an empty folder or select one or more sites. You can also right-click a single site to create a folder in its place. Moving out the last site leaves the folder intact.
+- With manual sorting in the automatic layout, follow the drop preview to rearrange sites, cards and folders. Drop a site on another site to merge them, or on a folder to add it.
+- Folder previews use the available space and support automatic, 2×2 and 3×3 layouts. Set the folder background to 0% to remove its tint and blur.
+- Desktop text adapts to the wallpaper. Use **Restore original** in wallpaper settings to reset brightness, blur and the overlay while keeping the image.
+- Scroll over the group bar to switch groups directly, or scroll past a desktop page boundary. Card backup and restore are in **Advanced**.
 - Choose center, left, right, top, or bottom navigation and a preset or custom accent color. The center menu appears when you add a second group.
 - Search includes saved sites inside folders. Enter `>base64` or `>cron` to open a local tool. Use **+** to add cards and **Advanced** to manage custom packages.
 

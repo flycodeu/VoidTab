@@ -42,18 +42,18 @@ const fontFamily = computed(() => {
 });
 
 const wrapStyle = computed(() => ({
-  color: palette.value.primary,
+  color: `var(--home-ink, ${palette.value.primary})`,
 }));
 
 const timeStyle = computed(() => ({
-  color: palette.value.primary,
-  textShadow: palette.value.shadow,
+  color: `var(--home-ink, ${palette.value.primary})`,
+  textShadow: `var(--home-text-shadow, ${palette.value.shadow})`,
   fontFamily: fontFamily.value,
   fontFeatureSettings: '"tnum"',
 }));
 
 const dateStyle = computed(() => ({
-  color: palette.value.secondary,
+  color: `var(--home-ink, ${palette.value.secondary})`,
   fontFamily: fontFamily.value,
 }));
 </script>
@@ -83,7 +83,7 @@ const dateStyle = computed(() => ({
 .desktop-time{color:var(--home-ink);display:flex;flex-direction:column;align-items:center}
 .time{font-family:"Segoe UI Variable Display","Segoe UI Light","Segoe UI",sans-serif;font-variant-numeric:tabular-nums;font-weight:320;font-size:clamp(58px, min(8.45svh, 11vw), 80px);letter-spacing:-.026em;line-height:1.08;text-shadow:0 3px 24px #05142120;transition:transform .2s}
 .time:hover{transform:translateY(-2px)}
-.date{font-size:14px;line-height:20px;letter-spacing:1px;margin-top:7px;padding:0 7px;opacity:.93}
+.date{text-shadow:var(--home-text-shadow);font-size:14px;line-height:20px;letter-spacing:1px;margin-top:7px;padding:0 7px;opacity:.93}
 .date:hover{text-decoration:underline;text-underline-offset:5px}
 @media(max-width:620px){.time{font-size:72px}.date{font-size:14px}}
 @media(max-height:640px){.time{font-size:60px}.date{margin-top:3px}}

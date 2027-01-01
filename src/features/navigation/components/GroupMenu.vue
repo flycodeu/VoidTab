@@ -3,6 +3,7 @@ import {computed, onMounted, ref, watch} from 'vue';
 import {useWindowSize} from '@vueuse/core';
 import {VueDraggable} from 'vue-draggable-plus';
 import {PhPlus} from '@phosphor-icons/vue';
+import {getWorkspaceTileCount} from '../../../core/tiles/tileAccess';
 import type {Workspace} from '../../../core/tiles/contracts';
 import type {SidebarPosition} from '../../../core/config/types';
 import {useUiStore} from '../../../stores/ui/useUiStore';
@@ -59,7 +60,7 @@ function arrange(value:Workspace[]){
               :class="{hot: hot === g.id && ui.dragState.isDragging, tinted: !!g.iconColor}"
               @click="emit('select',g.id)" @contextmenu.stop.prevent="ui.openContextMenu($event, g, 'group', g.id)"
               @dragover.prevent="hot = g.id" @dragleave="hot = ''" @drop.prevent="hot=''">
-        <span>{{ g.title }}</span><small v-if="store.config.theme.showGroupCount">{{ g.tiles.length }}</small>
+        <span>{{ g.title }}</span><small v-if="store.config.theme.showGroupCount">{{ getWorkspaceTileCount(g, 'desktop') }}</small>
       </button>
     </VueDraggable>
 
