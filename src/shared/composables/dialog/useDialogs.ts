@@ -1,10 +1,12 @@
 import { provide, reactive } from 'vue';
+import type {SiteSubmission} from '../../ui/dialogs/siteDraft';
 
 export interface DialogState {
     show: boolean;
     isEdit: boolean;
     groupId: string;
     initialData: any;
+    folderId?: string;
 }
 
 function setDialog(target: DialogState, next: Partial<DialogState>) {
@@ -26,8 +28,8 @@ export function useDialogs(store: any, ui: any) {
         initialData: null,
     });
 
-    const openAddSiteDialog = (gid: string) => {
-        setDialog(siteDialog, { show: true, isEdit: false, groupId: gid, initialData: null });
+    const openAddSiteDialog = (gid: string, folderId?: string) => {
+        setDialog(siteDialog, { show: true, isEdit: false, groupId: gid, folderId, initialData: null });
     };
 
     const openEditSiteDialog = (gid: string, item: any) => {
@@ -46,6 +48,7 @@ export function useDialogs(store: any, ui: any) {
     //  保持 MainGrid inject('dialog') 不变
     provide('dialog', {
         openAddDialog: openAddSiteDialog,
+        openEditSiteDialog,
         openGroupDialog: openAddGroupDialog,
     });
 
@@ -60,13 +63,13 @@ export function useDialogs(store: any, ui: any) {
         }
     };
 
-    const onSiteSubmit = (data: any) => {
+    const onSiteSubmit = ({sites, groupId, folderId, keepOpen}: SiteSubmission) => {
         if (siteDialog.isEdit && siteDialog.initialData) {
-            store.updateSite(siteDialog.groupId, siteDialog.initialData.id, data);
+            store.updateSite(siteDialog.groupId, siteDialog.initialData.id, sites[0]);
         } else {
-            store.addSite(siteDialog.groupId, data);
+            store.addSites(groupId, sites.map(site=>({...site,folderId})));
         }
-        setDialog(siteDialog, { show: false });
+        if (!keepOpen) setDialog(siteDialog, {show:false});
     };
 
     const onGroupSubmit = (data: any) => {

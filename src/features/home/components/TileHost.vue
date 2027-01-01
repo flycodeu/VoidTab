@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {computed} from 'vue';
+import {computed, defineAsyncComponent} from 'vue';
+import {PhKey, PhLink, PhPackage, PhPower, PhTrash} from '@phosphor-icons/vue';
 import type {BookmarkDensity} from '../../../core/config/types.ts';
 import type {
   ComponentTile,
@@ -22,27 +23,30 @@ import {
 import {getCurrentHostCapabilities} from '../../../core/tiles/hostCapabilities.ts';
 import {resolveTileDefinition} from '../../../core/tiles/registry.ts';
 import {tileStyleOverrideToCssVars} from '../../../core/tiles/style.ts';
+import {measureTilePixels} from '../../../core/tiles/gridMetrics';
 import {toLegacyTileHostItem} from '../../../core/tiles/tileHostAdapter.ts';
 import {useConfigStore} from '../../../stores/useConfigStore.ts';
 import WidgetCard from '../../widgets/components/WidgetCard.vue';
-import DeclarativeTileHost from './DeclarativeTileHost.vue';
+const DeclarativeTileHost = defineAsyncComponent(() => import('./DeclarativeTileHost.vue'));
 import GlassCard from './GlassCard.vue';
-import SandboxTileHost from './SandboxTileHost.vue';
+const SandboxTileHost = defineAsyncComponent(() => import('./SandboxTileHost.vue'));
 
 const props = defineProps<{
   /** Canonical runtime tile; child cards receive only the adapter projection. */
   tile: TileInstance;
   isEditMode: boolean;
   density?: BookmarkDensity;
-  cardSpanW: number;
-  cardSpanH: number;
+  siteFlow?: boolean;
   priority?: 'high' | 'low';
   showWidgetName: boolean;
   profile?: LayoutProfileId;
   gridCols?: number;
   gridUnit?: number;
+  gridRowHeight?: number;
+  iconLimit?: number;
   gridGap?: number;
-  placement?: GridPlacement;
+  gridRowGap?: number;
+  placement: GridPlacement;
 }>();
 
 const emit = defineEmits<{
@@ -54,6 +58,7 @@ const emit = defineEmits<{
   (event: 'site-pointerleave', value: PointerEvent): void;
   (event: 'site-click-capture', value: MouseEvent): void;
   (event: 'recover-tile'): void;
+  (event: 'delete-tile'): void;
 }>();
 
 const store = useConfigStore();
@@ -93,8 +98,8 @@ const resolveBreakpoint = (placement: GridPlacement): TileSizeBreakpoint => {
 const tilePlacement = computed<GridPlacement>(() => ({
   x: normalizeCoordinate(props.placement?.x),
   y: normalizeCoordinate(props.placement?.y),
-  w: normalizePositiveInt(props.placement?.w ?? props.cardSpanW, 1),
-  h: normalizePositiveInt(props.placement?.h ?? props.cardSpanH, 1),
+  w: normalizePositiveInt(props.placement.w, 1),
+  h: normalizePositiveInt(props.placement.h, 1),
 }));
 const renderItem = computed(() => ({
   ...toLegacyTileHostItem(props.tile),
@@ -104,9 +109,10 @@ const renderItem = computed(() => ({
 const tileSizeContext = computed<TileSizeContext>(() => {
   const placement = tilePlacement.value;
   const unit = Math.max(0, Math.round(Number(props.gridUnit || 0)));
-  const gap = Math.max(0, Math.round(Number(props.gridGap || 0)));
-  const width = unit > 0 ? (placement.w * unit) + Math.max(0, placement.w - 1) * gap : 0;
-  const height = unit > 0 ? (placement.h * unit) + Math.max(0, placement.h - 1) * gap : 0;
+  const gap = Math.max(0, Number(props.gridGap || 0));
+  const {width, height} = unit > 0
+    ? measureTilePixels(placement.w, placement.h, {unit, gap, rowGap: props.gridRowGap})
+    : {width: 0, height: 0};
   return {
     profile: props.profile || 'desktop',
     cols: normalizePositiveInt(props.gridCols, placement.w),
@@ -114,7 +120,7 @@ const tileSizeContext = computed<TileSizeContext>(() => {
     gap,
     placement,
     width,
-    height,
+    height: height + ((props.gridRowHeight || unit) - unit) * placement.h,
     breakpoint: resolveBreakpoint(placement),
   };
 });
@@ -129,6 +135,8 @@ const tileRuntimeContext = computed<TileRuntimeContext>(() => ({
 provideTileRuntimeContext(tileRuntimeContext);
 const widgetNameMode = computed(() => {
   if (!props.showWidgetName || !isWidget.value) return 'none';
+  if (props.siteFlow && store.config.theme.homeStyle === 'modern') return 'below';
+  if (['ip_info','daylight','milestone','time_progress'].includes(renderItem.value.widgetType || '')) return 'below';
   return Math.max(1, Number(renderItem.value.h || 1)) === 1 ? 'overlay' : 'below';
 });
 const grantedHostFeatures = computed(() => {
@@ -225,6 +233,13 @@ const restoreAuthorization = async () => {
   }
   if (features.length) store.grantTileCapabilities(componentTile.value.id, features);
 };
+const recoveryAction = computed(() => {
+  if (sandboxRuntimeMissing.value) return {label: '启用运行时', icon: PhPower, run: enableSandboxRuntime};
+  if (canRestoreAuthorization.value) return {label: '恢复授权', icon: PhKey, run: restoreAuthorization};
+  if (disabledInstall.value) return {label: '启用组件', icon: PhPower, run: enableDisabledPackage};
+  if (isUnsupported.value) return {label: '重新关联', icon: PhLink, run: () => emit('recover-tile')};
+  return null;
+});
 </script>
 
 <template>
@@ -236,6 +251,7 @@ const restoreAuthorization = async () => {
       :data-tile-density="tile.styleOverride?.density"
       :data-tile-profile="tileSizeContext.profile"
       :data-tile-breakpoint="tileSizeContext.breakpoint"
+      @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >
     <div
         v-if="compatibilityStatus.state === 'degraded'"
@@ -245,37 +261,30 @@ const restoreAuthorization = async () => {
       {{ compatibilityMessage }}
     </div>
 
-    <div
-        v-if="compatibilityBlocksRender"
-        class="unsupported-tile w-full h-full flex flex-col items-center justify-center gap-2 px-4 text-center"
-        role="status"
-        @contextmenu.prevent.stop="emit('contextmenu', $event)"
-    >
-      <strong class="text-sm truncate max-w-full">{{ definition.label }}</strong>
-      <span class="text-xs opacity-70">{{ compatibilityMessage }}</span>
-      <small v-if="missingCapabilityLabel && !sandboxRuntimeMissing" class="compatibility-missing">{{ missingCapabilityLabel }}</small>
-      <button
-          v-if="sandboxRuntimeMissing"
-          type="button"
-          class="unsupported-recover-btn"
-          @click.stop="enableSandboxRuntime"
-      >
-        启用 Sandbox 运行时
-      </button>
-      <button
-          v-else-if="canRestoreAuthorization"
-          type="button"
-          class="unsupported-recover-btn"
-          @click.stop="restoreAuthorization"
-      >
-        恢复授权
-      </button>
+    <div v-if="compatibilityBlocksRender || isUnsupported" class="unsupported-tile w-full h-full">
+      <div class="unsupported-info" role="status">
+        <PhPackage v-if="isUnsupported" class="package-icon" :size="28" weight="duotone" aria-hidden="true"/>
+        <strong class="truncate max-w-full" :title="definition.label">{{ tile.title || definition.label }}</strong>
+        <span>{{ compatibilityBlocksRender ? compatibilityMessage : disabledInstall ? '组件已禁用' : '缺少组件包' }}</span>
+        <small v-if="missingCapabilityLabel && !sandboxRuntimeMissing">{{ missingCapabilityLabel }}</small>
+      </div>
+      <div class="unsupported-actions ignore-drag" @pointerdown.stop @mousedown.stop @touchstart.stop>
+        <button v-if="recoveryAction" type="button" :title="recoveryAction.label" :aria-label="recoveryAction.label"
+                @click.stop="recoveryAction.run()">
+          <component :is="recoveryAction.icon" class="recovery-icon" :size="17" aria-hidden="true"/>
+          <span>{{ recoveryAction.label }}</span>
+        </button>
+        <button v-if="!isEditMode" type="button" class="remove-card" title="删除卡片" aria-label="删除卡片"
+                @click.stop="emit('delete-tile')">
+          <PhTrash :size="17" aria-hidden="true"/>
+        </button>
+      </div>
     </div>
 
     <div
         v-else-if="isWidget"
         class="widget-host-shell w-full h-full overflow-hidden"
-        @contextmenu.prevent.stop="emit('contextmenu', $event)"
+        :class="{'with-caption': widgetNameMode === 'below'}"
     >
       <WidgetCard :item="renderItem" :isEditMode="isEditMode"/>
 
@@ -292,7 +301,6 @@ const restoreAuthorization = async () => {
     <div
         v-else-if="isDeclarative && componentTile && declarativeDefinition"
         class="declarative-host-shell w-full h-full overflow-hidden"
-        @contextmenu.prevent.stop="emit('contextmenu', $event)"
     >
       <DeclarativeTileHost :tile="componentTile" :definition="declarativeDefinition"/>
     </div>
@@ -300,7 +308,6 @@ const restoreAuthorization = async () => {
     <div
         v-else-if="isSandbox && componentTile && sandboxDefinition"
         class="sandbox-host-shell w-full h-full overflow-hidden"
-        @contextmenu.prevent.stop="emit('contextmenu', $event)"
     >
       <SandboxTileHost
           :tile="componentTile"
@@ -308,34 +315,6 @@ const restoreAuthorization = async () => {
           :enabled="sandboxRuntimeEnabled"
           @contextmenu="emit('contextmenu', $event)"
       />
-    </div>
-
-    <div
-        v-else-if="isUnsupported"
-        class="unsupported-tile w-full h-full flex flex-col items-center justify-center gap-2 px-4 text-center"
-        role="status"
-        @contextmenu.prevent.stop="emit('contextmenu', $event)"
-    >
-      <strong class="text-sm truncate max-w-full">{{ definition.label }}</strong>
-      <span class="text-xs opacity-70">
-        {{ disabledInstall ? '此组件已被禁用，启用后即可继续使用。' : '外部组件包尚未安装，数据已保留。' }}
-      </span>
-      <button
-          v-if="disabledInstall"
-          type="button"
-          class="unsupported-recover-btn"
-          @click.stop="enableDisabledPackage"
-      >
-        启用组件
-      </button>
-      <button
-          v-else
-          type="button"
-          class="unsupported-recover-btn"
-          @click.stop="emit('recover-tile')"
-      >
-        重新关联
-      </button>
     </div>
 
     <div
@@ -347,22 +326,38 @@ const restoreAuthorization = async () => {
         @pointercancel="emit('site-pointercancel', $event)"
         @pointerleave="emit('site-pointerleave', $event)"
         @click.capture="emit('site-click-capture', $event)"
-        @contextmenu.prevent.stop="emit('contextmenu', $event)"
     >
       <GlassCard
           :item="renderItem"
           :isEditMode="isEditMode"
           :density="density"
-          :cardSpanW="cardSpanW"
-          :cardSpanH="cardSpanH"
+          :icon-limit="iconLimit"
+          :tile-width="tileSizeContext.width" :tile-height="tileSizeContext.height"
+          :flowOverride="tile.tileType==='site' && (!siteFlow || !!tile.flowSize)"
+          :cardSpanW="tilePlacement.w"
+          :cardSpanH="tilePlacement.h"
           :priority="priority"
           :styleOverride="tile.styleOverride"
       />
+    </div>
+    <div v-if="widgetNameMode === 'below' && !compatibilityBlocksRender"
+         class="widget-caption truncate" :title="renderItem.title || definition.label"
+         :style="{fontSize: store.config.theme.iconTextSize+'px'}">
+      {{renderItem.title || definition.label}}
     </div>
   </div>
 </template>
 
 <style scoped>
+.widget-host-shell.with-caption {height:calc(100% - var(--caption-height,26px))}
+.widget-caption {
+  height:var(--caption-height,26px);
+  line-height:var(--caption-height,26px);
+  text-align:center;
+  color:var(--home-ink,var(--text-primary));
+  text-shadow:var(--home-text-shadow,none);
+  font-weight:500;
+}
 .widget-name-pill {
   padding: 6px 10px;
   border-radius: 10px;
@@ -415,41 +410,65 @@ const restoreAuthorization = async () => {
 }
 
 .unsupported-tile {
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 6px;
   border-radius: var(--tile-radius);
-  background:
-      linear-gradient(180deg, color-mix(in srgb, var(--tile-surface) 28%, transparent), transparent),
-      rgba(var(--overlay-rgb), 0.12);
-  border: 1px dashed rgba(var(--overlay-rgb), 0.28);
-  color: var(--text-primary);
+  background: var(--home-panel, var(--settings-panel));
+  border: 1px solid var(--home-border, var(--settings-border));
+  color: var(--home-ink, var(--text-primary));
+  backdrop-filter: blur(16px);
 }
 
-.unsupported-tile strong {
-  color: var(--tile-accent-color);
-}
-
-.compatibility-missing {
-  max-width: 100%;
-  color: var(--text-secondary, var(--text-primary));
-  font-size: 10px;
-  line-height: 1.35;
-  opacity: 0.72;
+.unsupported-info {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  min-height: 0;
+  gap: 3px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
+  overflow: auto;
 }
 
-.unsupported-recover-btn {
-  min-height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--tile-accent-color) 42%, transparent);
-  color: var(--tile-accent-color);
-  background: color-mix(in srgb, var(--tile-accent-color) 12%, transparent);
-  font-size: 11px;
-  font-weight: 800;
+.unsupported-info strong {font-size: 14px; font-weight: 600}
+.unsupported-info span, .unsupported-info small {opacity: .8}
+.package-icon {margin-bottom: 3px}
+.unsupported-actions {display: flex; max-width: 100%; gap: 6px}
+.recovery-icon {display: none}
+.unsupported-actions:empty {display: none}
+.unsupported-actions button {
+  display: grid;
+  place-items: center;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--home-hover, var(--settings-input-bg));
 }
-
-.unsupported-recover-btn:hover,
-.unsupported-recover-btn:focus-visible {
-  background: color-mix(in srgb, var(--tile-accent-color) 18%, transparent);
-  outline: none;
+.unsupported-actions button:hover {background: color-mix(in srgb, currentColor 22%, transparent)}
+.unsupported-actions .remove-card {width: 32px; padding: 0}
+.unsupported-actions .remove-card:hover {background: #c33242; color: #fff}
+@container (max-height: 120px) {
+  .package-icon {display: none}
+}
+@container (max-width: 124px) {
+  .unsupported-actions {gap: 3px}
+  .unsupported-actions button {padding: 0; width: 32px; min-width: 0}
+  .unsupported-actions span {display: none}
+  .recovery-icon {display: block}
+}
+@container (max-height: 82px) {
+  .unsupported-info span, .unsupported-info small {display: none}
+}
+@container (max-height: 64px) {
+  .unsupported-info {display: none}
 }
 </style>

@@ -1,4 +1,5 @@
-// core/bookmarks/export.ts
+import {partitionBookmarks} from './tree';
+import type {SiteTile} from '../tiles/contracts';
 import type {ConfigV6} from '../config/types.ts';
 import {getTileUrl, isSiteTile} from '../tiles/tileAccess.ts';
 
@@ -14,7 +15,7 @@ const safeUrl = (url: string) => {
     const raw = String(url || "").trim();
     if (!raw) return "";
     // 允许用户只写域名：自动补 https
-    if (!/^https?:\/\//i.test(raw)) return "https://" + raw;
+    if (!/^(?:https?|ftp):\/\//i.test(raw)) return "https://" + raw;
     return raw;
 };
 
@@ -38,28 +39,32 @@ export function exportBookmarksToHtml(config: ConfigV6) {
 <DL><p>
 `;
 
-    // 根节点下每个分组 -> 一个文件夹
-    for (const g of groups) {
-        const groupTitle = escapeHtml(g?.title || "未命名分组");
-        html += `  <DT><H3 ADD_DATE="${now}" LAST_MODIFIED="${now}">${groupTitle}</H3>\n`;
-        html += `  <DL><p>\n`;
+    function openFolder(title: string, indent: string) {
+        html += `${indent}<DT><H3 ADD_DATE="${now}" LAST_MODIFIED="${now}">${escapeHtml(title)}</H3>\n`;
+        html += `${indent}<DL><p>\n`;
+    }
 
-        for (const tile of g.tiles) {
-            if (!isSiteTile(tile)) continue;
+    function writeLinks(tiles: SiteTile[], indent: string) {
+        for (const tile of tiles) {
             const url = safeUrl(getTileUrl(tile));
             if (!url) continue;
-
             const title = escapeHtml(tile.title || url);
             const remark = String(tile.remark || "").trim();
-
-            // 备注写进 <DD>，Chrome/Edge 导入后一般会变成“备注/描述”
-            html += `    <DT><A HREF="${escapeHtml(url)}" ADD_DATE="${now}">${title}</A>\n`;
-            if (remark) {
-                html += `    <DD>${escapeHtml(remark)}\n`;
-            }
+            html += `${indent}<DT><A HREF="${escapeHtml(url)}" ADD_DATE="${now}">${title}</A>\n`;
+            if (remark) html += `${indent}<DD>${escapeHtml(remark)}\n`;
         }
+    }
 
-        html += `  </DL><p>\n`;
+    for (const g of groups) {
+        openFolder(g.title || '未命名分组', '  ');
+        const {direct, nested} = partitionBookmarks(g.tiles.filter(isSiteTile), g.folders);
+        writeLinks(direct, '    ');
+        for (const {folder, items} of nested) {
+            openFolder(folder.title, '    ');
+            writeLinks(items, '      ');
+            html += '    </DL><p>\n';
+        }
+        html += '  </DL><p>\n';
     }
 
     html += `</DL><p>\n`;

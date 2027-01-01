@@ -43,11 +43,12 @@ export const createLifecycleActions = ({
 
     const setConfigForBoot = (next: ConfigV6) => {
         applyingExternal.value = true;
+        // Normalization mutates tiles in place. Compare the first save with the original storage snapshot.
+        markCommittedConfig(next);
         config.value = next;
         normalizeLayoutItems();
         ensureSiteIconRuntime(config.value.runtime);
         isLoaded.value = true;
-        markCommittedConfig(next);
         queueMicrotask(() => (applyingExternal.value = false));
     };
 

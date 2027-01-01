@@ -12,6 +12,10 @@ export interface BrandSiteInfo {
 }
 
 const BRAND_MAP: Record<string, BrandSiteInfo> = {
+  'mail.google.com': {
+    name: 'Gmail', bgColor: '#ffffff',
+    svg: `<svg viewBox="0 0 24 24"><path fill="#4285f4" d="M0 6v13q0 1.5 1.5 1.5h3V9z"/><path fill="#34a853" d="M19.5 9v11.5h3Q24 20.5 24 19V6z"/><path fill="#ea4335" d="m4.5 4.6 7.5 5.7 7.5-5.7.5 5.3-8 6.2L4 10z"/><path fill="#c5221f" d="M0 8V6q0-4.1 3.4-2.2l1.1.8v5.8z"/><path fill="#fbbc04" d="M24 8V6q0-4.1-3.4-2.2l-1.1.8v5.8z"/></svg>`
+  },
   'github.com': {
     name: 'GitHub',
     bgColor: '#181717',
@@ -26,10 +30,8 @@ const BRAND_MAP: Record<string, BrandSiteInfo> = {
     svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.813 4.653h.854c1.51 0 2.769 1.233 2.769 2.75v10.524c0 1.517-1.259 2.75-2.769 2.75H5.333c-1.51 0-2.769-1.233-2.769-2.75V7.403c0-1.517 1.259-2.75 2.769-2.75h.854L4.35 2.816a.91.91 0 0 1 .184-1.272.895.895 0 0 1 1.26.186l2.764 3.023h7.084l2.764-3.023a.895.895 0 0 1 1.26-.186.91.91 0 0 1 .184 1.272l-1.837 1.837zM5.333 6.353c-.579 0-1.069.479-1.069 1.05v10.524c0 .571.49 1.05 1.069 1.05h13.334c.579 0 1.069-.479 1.069-1.05V7.403c0-.571-.49-1.05-1.069-1.05H5.333zm3.2 3.65c.736 0 1.333.597 1.333 1.333v2.667c0 .736-.597 1.333-1.333 1.333s-1.333-.597-1.333-1.333v-2.667c0-.736.597-1.333 1.333-1.333zm6.934 0c.736 0 1.333.597 1.333 1.333v2.667c0 .736-.597 1.333-1.333 1.333s-1.333-.597-1.333-1.333v-2.667c0-.736.597-1.333 1.333-1.333z"/></svg>`
   },
   'zhihu.com': {
-    name: '知乎',
-    bgColor: '#0066FF',
-    color: '#ffffff',
-    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5.72 4.02h2.57v2.19H5.72V4.02zm4.33 2.19H8.78V4.02h2.27v2.19h-1zm-6.6 3.6h2.27V7.62H3.45v2.19zm4.33 0H6.27V7.62h1.51v2.19zm2.27 0H8.78V7.62h1.51v2.19zm-3.4 3.64c.26 1.7 1.25 3.32 2.68 4.38-.4.29-.83.54-1.28.74-1.57-1.25-2.61-3.08-2.88-5.12h1.48zm-3.2 0c.34 2.76 1.87 5.17 4.08 6.64-.52.26-1.07.47-1.64.62-2.34-1.68-3.92-4.32-4.22-7.26h1.78zm9.58-9.43h6.63c.5 0 .9.4.9.9v14c0 .5-.4.9-.9.9h-1.87l-2.07 2.07a.9.9 0 0 1-1.27 0l-.36-.36V16.9h-1.06c-.5 0-.9-.4-.9-.9V4.92c0-.5.4-.9.9-.9zm5.33 10.68V6.22h-4.03v7.48h4.03z"/></svg>`
+    name: '知乎', bgColor: '#1677ff', color: '#ffffff',
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><text x="12" y="20" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="22" font-weight="700">知</text></svg>`
   },
   'youtube.com': {
     name: 'YouTube',
@@ -57,10 +59,8 @@ const BRAND_MAP: Record<string, BrandSiteInfo> = {
     svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 4h4.4l5.6 11.2L17.6 4H22l-8 16h-4L2 4z"/></svg>`
   },
   'notion.so': {
-    name: 'Notion',
-    bgColor: '#000000',
-    color: '#ffffff',
-    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.83c-.466-.373-.979-.466-1.725-.42L3.107 2.436c-.373.047-.466.28-.28.513l1.632 1.26zm.933 3.59v14.084c0 .84.42 1.12 1.353 1.073l14.152-.84c.933-.046 1.12-.56 1.12-1.306V6.634c0-.746-.28-.98-.98-.933L6.372 6.54c-.746.047-.98.42-.98 1.258zm12.984 1.306c.093.42 0 .84-.42.887l-.933.14c-.373.047-.56.28-.56.653v9.096c0 .42.28.653.793.606l1.073-.093c.373-.047.513.14.513.513 0 .42-.28.56-.746.606l-3.311.233c-.373.047-.56-.14-.56-.513 0-.373.187-.513.56-.56l.933-.093c.373-.047.513-.28.513-.653v-5.69l-4.15 7.184c-.233.373-.466.466-.886.466-.42 0-.606-.187-.84-.56l-2.425-4.2v4.851c0 .42.233.653.7.7l1.026.14c.373.047.466.28.466.606 0 .42-.233.56-.7.606l-3.218.233c-.373.047-.513-.14-.513-.513 0-.373.187-.513.56-.56l.933-.093c.42-.047.606-.28.606-.7V9.761c0-.42-.233-.653-.7-.7l-.933-.093c-.373-.047-.466-.28-.466-.606 0-.373.233-.513.7-.56l3.498-.233c.513-.047.746.14.98.513l2.844 4.898V9.108c0-.42-.233-.653-.746-.7l-.98-.093c-.373-.047-.466-.28-.466-.606 0-.373.233-.513.746-.56l3.311-.233c.373.047.56.233.606.653z"/></svg>`
+    name: 'Notion', bgColor: '#ffffff', color: '#171819',
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><g stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"><path d="m1.6 2.8 16-1.1 4.8 3.5v16.1L6 22.5l-4.4-4z"/><path d="M1.8 3.2 6 6.5l16-1.2M6 6.5v15.6"/></g><path d="m8 9 4.1-.3 5 7.4v-6.2L16 9.6V8.5l4.3-.3v1.1l-1.1.3v9.6l-2.7.4-5.6-8.1v6.9l1.5.3v1L8 20v-1l1.2-.5v-8.1L8 10z"/></svg>`
   },
   'twitter.com': {
     name: 'X (Twitter)',
@@ -150,20 +150,36 @@ export function getSiteBrandPreset(item: {
   return matchBrandPreset(item.url || '');
 }
 
-/**
- * Morandi / Apple pastel gradient generator for unknown text fallbacks
- */
+export function siteInitials(title = '', url = ''): string {
+  const name = (title.trim() || extractDomain(url)).replace(/^https?:\/\/(www\.)?/i, '');
+  const words = name.match(/[\p{L}\p{N}]+/gu);
+  if (!words) return extractDomain(url).charAt(0).toUpperCase() || '•';
+  const first = Array.from(words[0]);
+  if (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(first[0])) {
+    return first.slice(0, 2).join('');
+  }
+  const initials = first[0] + (words[1]?.[0] || first.slice(1).find(c => /[A-Z]/.test(c)) || '');
+  return Array.from(initials.toUpperCase()).slice(0, 2).join('');
+}
+
+export function iconForeground(color?: string): string {
+  if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return '#ffffff';
+  const [r,g,b] = [1,3,5].map(offset => {
+    const component = parseInt(color.slice(offset,offset+2),16)/255;
+    return component <= .04045 ? component/12.92 : ((component+.055)/1.055)**2.4;
+  });
+  return .2126*r + .7152*g + .0722*b > .21 ? '#101827' : '#ffffff';
+}
+
+export function siteGradient(title = '', url = ''): string {
+  return getFallbackGradient(extractDomain(url) || title);
+}
+
 const PALETTES = [
-  ['#4F46E5', '#7C3AED'], // Indigo-Violet
-  ['#2563EB', '#38BDF8'], // Blue-Sky
-  ['#059669', '#34D399'], // Emerald-Mint
-  ['#D97706', '#FBBF24'], // Amber-Warm
-  ['#DC2626', '#F87171'], // Rose-Coral
-  ['#7C2D12', '#F97316'], // Orange-Rust
-  ['#475569', '#64748B'], // Slate-Neutral
-  ['#0F766E', '#2DD4BF'], // Teal-Cyan
-  ['#9333EA', '#C084FC'], // Purple-Lilac
-  ['#BE185D', '#FB7185'], // Pink-Blush
+  ['#577ad5', '#324d9c'], ['#369896', '#146565'], ['#8381c5', '#574f9b'],
+  ['#4989ad', '#225479'], ['#b97062', '#924638'], ['#588f83', '#2b625d'],
+  ['#74879f', '#384964'], ['#b26d90', '#803c6b'], ['#4474ad', '#254270'],
+  ['#ba8850', '#8d5129'], ['#818cb5', '#475581'], ['#648f9c', '#2f606e'],
 ];
 
 export function getFallbackGradient(str: string): string {

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2=".2" y2="1">
+      <stop stop-color="#090f25"/><stop offset=".56" stop-color="#172e50"/><stop offset="1" stop-color="#125069"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#55dbce" stop-opacity=".61"/><stop offset=".48" stop-color="#21b6ce" stop-opacity=".26"/><stop offset="1" stop-color="#1889b6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="dusk">
+      <stop stop-color="#7676da" stop-opacity=".59"/><stop offset="1" stop-color="#6456c3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tide" x2="0" y2="1">
+      <stop stop-color="#55c9d7" stop-opacity=".28"/><stop offset=".22" stop-color="#204d7c" stop-opacity=".38"/><stop offset="1" stop-color="#050e2b" stop-opacity=".9"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1=".3" x2=".95" y2=".8">
+      <stop stop-color="#142d59"/><stop offset=".4" stop-color="#102240"/><stop offset=".83" stop-color="#06415a"/><stop offset="1" stop-color="#186881"/>
+    </linearGradient>
+    <linearGradient id="foam">
+      <stop stop-color="#97e6ff" stop-opacity=".04"/><stop offset=".66" stop-color="#8de4ef" stop-opacity=".44"/><stop offset="1" stop-color="#dcffff" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="dust" width="439" height="341" patternUnits="userSpaceOnUse" fill="#c5f5ff">
+      <circle cx="44" cy="167" r=".85"/><circle cx="185" cy="104" r=".6"/><circle cx="237" cy="80" r="1" opacity=".5"/>
+      <circle cx="109" cy="266" r=".65"/><circle cx="289" cy="232" r=".7"/><circle cx="403" cy="38" r=".65"/>
+      <circle cx="372" cy="305" r="1.15" opacity=".6"/><circle cx="131" cy="61" r=".65"/><circle cx="306" cy="172" r=".6"/>
+    </pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v900H0z"/>
+  <ellipse fill="url(#dusk)" rx="820" ry="540" cx="1450" cy="240" transform="rotate(-23 1450 240)"/>
+  <ellipse fill="url(#light)" rx="850" ry="460" cx="50" cy="540" transform="rotate(35 50 540)"/>
+  <path fill="url(#dust)" opacity=".48" d="M0 0h1600v744H0z"/>
+  <path fill="url(#tide)" d="M-10 525C430 542 524 940 1136 649Q1440 508 1610 454V910H-10Z"/>
+  <path fill="url(#tide)" d="M-10 638C421 803 758 583 1040 636S1450 725 1610 606V910H-10Z"/>
+  <path fill="url(#light)" d="M-10 577C610 632 476 1096 1610 579V910H-10Z"/>
+  <path fill="url(#wave)" stroke="url(#foam)" d="M-10 725C390 529 660 1160 1610 584V910H-10Z"/>
+  <path fill="url(#tide)" d="M-10 810C520 564 1090 1002 1610 730V910H-10Z"/>
+  <path fill="#071632" opacity=".38" d="M-10 763C352 922 728 930 1076 832S1448 720 1610 781V910H-10Z"/>
+</svg>

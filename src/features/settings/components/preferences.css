@@ -1,0 +1,161 @@
+/* Shared control geometry inside the settings dialog. */
+.preferences .pref-page {
+  display: flex;
+  flex-direction: column;
+  --section-gap: clamp(23px, 3dvh, 28px);
+  --row-gap: 18px;
+  --control-height: 40px;
+  gap: var(--section-gap);
+  min-width: 0;
+}
+.preferences .pref-block {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: var(--row-gap);
+}
+.preferences .pref-block + .pref-block {
+  border-top: 1px solid var(--settings-border-soft);
+  padding-top: var(--section-gap);
+}
+.preferences .pref-row {
+  display: grid;
+  grid-template-columns: var(--label-column, 136px) minmax(0, 1fr);
+  min-height:var(--control-height);
+  align-items: center;
+  gap: 22px;
+  min-width: 0;
+}
+.preferences :is(.pref-heading, .pref-line, .pref-actions, .pref-check, .pref-button) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+}
+.preferences .pref-line {justify-content: space-between; gap: 18px; min-height: var(--control-height)}
+.preferences .pref-heading {
+  font-weight: 550;
+  font-size: 14px;
+  color: var(--settings-text);
+  line-height: 1.5;
+}
+.preferences .pref-heading > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--ink);
+}
+.preferences .pref-heading.section-heading {font-size: 15px; font-weight: 650}
+.preferences .pref-note {font-size: 12px; color: var(--settings-text-secondary); line-height: 1.7}
+.preferences .pref-actions {gap: 11px; flex-wrap: wrap}
+.preferences .pref-button {
+  justify-content: center;
+  padding: 9px 16px;
+  gap: 8px;
+  min-height: 40px;
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--settings-text);
+  background: var(--settings-input-bg);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.preferences .pref-button > svg {flex: none; width: 17px; height: 17px}
+.preferences .pref-button.primary {color: var(--accent-ink, white); background: var(--accent-color)}
+.preferences .pref-button.danger {color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent)}
+.preferences .pref-button:hover:not(:disabled) {filter: brightness(.94)}
+.dark .preferences .pref-button:hover:not(:disabled) {filter: brightness(1.16)}
+.preferences .pref-button:disabled {opacity: .5; cursor: not-allowed}
+.preferences .pref-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 9px 13px;
+  font-size: 13px;
+  background: var(--settings-input-bg);
+  color: var(--settings-text);
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+.preferences .pref-check {cursor: pointer; font-size: 13px; gap: 15px}
+.preferences input.pref-switch {
+  flex: none;
+  appearance: none;
+  background: color-mix(in srgb, var(--settings-text) 24%, var(--settings-panel));
+  border-radius: 99px;
+  width: 35px;
+  height: 21px;
+  cursor: pointer;
+  padding: 3px;
+  border: 0;
+  transition: background .16s;
+}
+.preferences input.pref-switch::after {
+  content: '';
+  display: block;
+  width: 15px;
+  height: 15px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #0b1c3030;
+  transition: transform .16s;
+}
+.preferences input.pref-switch:checked {background: var(--accent-color); box-shadow: inset 0 0 0 1px var(--settings-border)}
+.preferences input.pref-switch:checked::after {transform: translateX(14px); background: var(--accent-ink, white)}
+.preferences .pref-scale {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px;
+  min-height: var(--control-height);
+  align-items: center;
+  gap: 20px;
+}
+.preferences .pref-scale input {width: 100%; min-width: 0; accent-color: var(--accent-color); cursor: pointer}
+.preferences .pref-scale output {font-size: 13px; font-variant-numeric: tabular-nums; color: var(--settings-text-secondary); text-align: right}
+.preferences .pref-segment {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  background: var(--field);
+  border-radius: 11px;
+  padding: 3px;
+  gap: 2px;
+  min-width: 0;
+}
+.preferences .pref-segment button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 9px;
+  color: var(--settings-text-secondary);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.preferences .pref-segment button:hover {color: var(--settings-text)}
+.preferences .pref-segment button[aria-pressed=true] {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #0b1c301a, 0 0 0 1px #0b1c3005;
+  font-weight: 600;
+}
+.preferences .pref-segment button[aria-pressed=true] svg {color: var(--selection)}
+.preferences .pref-segment svg {flex: none}
+.preferences :is(button, input, select, summary) {transition: background-color .15s, box-shadow .15s, color .15s, border-color .15s}
+.preferences :is(button, input, select, a, summary):focus-visible {
+  outline: 2px solid var(--selection);
+  outline-offset: 2px;
+}
+@container preferences (max-width: 554px) {
+  .preferences .pref-page {--section-gap: 22px; --row-gap: 20px}
+  .preferences .pref-row {grid-template-columns: minmax(0,1fr); gap: 12px}
+  .preferences .pref-line {gap: 12px}
+  .preferences .pref-button {padding-inline: 12px}
+  .preferences .pref-segment button {min-height: 36px; gap: 6px; padding-inline: 4px; font-size: 12px}
+}
+@media (prefers-reduced-motion: reduce) {
+  .preferences *, .preferences *::after {animation-duration: .01ms !important; transition-duration: .01ms !important}
+}

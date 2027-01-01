@@ -8,7 +8,7 @@
 //
 // Usage: node scripts/build-firefox.mjs   (or `npm run build:firefox`)
 import {build} from 'esbuild';
-import {copyFile} from 'node:fs/promises';
+import {copyFile, rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 
@@ -25,9 +25,12 @@ async function run() {
         minify: true,
         legalComments: 'none',
         drop: ['console', 'debugger'],
-        define: {'process.env.NODE_ENV': '"production"'},
+        // Firefox runs the timer in its own background document.
+        define: {'process.env.NODE_ENV': '"production"', 'chrome.offscreen': 'undefined'},
     });
 
+    await rm(resolve(root, 'dist/clipboard.html'), {force:true});
+    await rm(resolve(root, 'dist/assets/clipboard-worker.js'), {force:true});
     await copyFile(resolve(root, 'manifest.firefox.json'), resolve(root, 'dist/manifest.json'));
 
     console.log('[firefox] background re-bundled as IIFE and manifest.firefox.json applied -> dist/');

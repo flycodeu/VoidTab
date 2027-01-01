@@ -19,7 +19,7 @@ const CACHE_TIME = 20 * 60 * 1000;
 
 export const readCachedIpInfo = () => {
   const cache = tempStorage.get('ipInfo');
-  if (!cache?.data) return null;
+  if (!cache?.data?.ip) return null;
   return tempStorage.isValid(cache.ts, CACHE_TIME) ? cache.data as IpInfo : null;
 };
 
@@ -31,8 +31,8 @@ const normalizeIpWhoIs = (data: any): IpInfo => ({
   countryCode: text(data.country_code),
   region: text(data.region),
   city: text(data.city),
-  isp: text(data.isp),
-  asn: text(data.asn),
+  isp: text(data.connection?.isp || data.isp),
+  asn: text(data.connection?.asn || data.asn),
   timezone: text(data.timezone?.id || data.timezone?.utc),
   provider: 'ipwho.is',
   fetchedAt: Date.now(),
@@ -68,15 +68,22 @@ const normalizeIpSb = (data: any): IpInfo => ({
 });
 
 const ensureUsable = (info: IpInfo) => {
-  if (!info.ip) throw new Error(`${info.provider} returned empty ip`);
+  const raw = info.raw as {success?:boolean;error?:boolean} | undefined;
+  if (!info.ip || raw?.success === false || raw?.error === true) throw new Error(`${info.provider} returned empty ip`);
   return info;
 };
 
+let pending: Promise<IpInfo> | undefined;
 export async function fetchIpInfo(force = false): Promise<IpInfo> {
+  if (pending) return pending;
   const cached = readCachedIpInfo();
   if (!force && cached) return cached;
 
-  const existing = tempStorage.get('ipInfo')?.data as IpInfo | undefined;
+  pending = queryProviders().finally(() => { pending = undefined; });
+  return pending;
+}
+
+async function queryProviders() {
   const errors: string[] = [];
 
   const providers: Array<() => Promise<IpInfo>> = [
@@ -84,8 +91,8 @@ export async function fetchIpInfo(force = false): Promise<IpInfo> {
         'https://ipwho.is/',
         {cache: 'no-store'},
         {
-          timeoutMs: 3500,
-          retries: 1,
+          timeoutMs: 3000,
+          retries: 0,
           metricName: 'ip.info.ipwhois',
         }
     ))),
@@ -93,8 +100,8 @@ export async function fetchIpInfo(force = false): Promise<IpInfo> {
         'https://ipapi.co/json/',
         {cache: 'no-store'},
         {
-          timeoutMs: 3500,
-          retries: 1,
+          timeoutMs: 3000,
+          retries: 0,
           metricName: 'ip.info.ipapi',
         }
     ))),
@@ -102,8 +109,8 @@ export async function fetchIpInfo(force = false): Promise<IpInfo> {
         'https://api.ip.sb/geoip',
         {cache: 'no-store'},
         {
-          timeoutMs: 3500,
-          retries: 1,
+          timeoutMs: 3000,
+          retries: 0,
           metricName: 'ip.info.ipsb',
         }
     ))),
@@ -119,6 +126,5 @@ export async function fetchIpInfo(force = false): Promise<IpInfo> {
     }
   }
 
-  if (existing?.ip) return existing;
   throw new Error(errors.join('; ') || 'IP info unavailable');
 }

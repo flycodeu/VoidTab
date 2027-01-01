@@ -6,6 +6,9 @@
 // 统一的浏览器API访问（支持Chrome和Edge）
 export const browserAPI = (globalThis as any).chrome || (globalThis as any).browser;
 
+// Firefox exposes promises on browser.* and callbacks on chrome.*.
+export const extensionPromises = (globalThis as typeof globalThis & {browser?: typeof chrome}).browser ?? globalThis.chrome;
+
 /**
  * 检测当前浏览器类型
  */

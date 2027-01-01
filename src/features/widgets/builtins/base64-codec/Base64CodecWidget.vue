@@ -3,9 +3,11 @@ import {computed, ref} from 'vue';
 import type {SiteItem} from '../../../../core/config/types';
 import {PhArrowsClockwise, PhCopy, PhTrash} from '@phosphor-icons/vue';
 import ToolWidgetState from '../../components/ToolWidgetState.vue';
+import {useToast} from '../../../../shared/composables/useToast';
 
-defineProps<{ item: SiteItem; isEditMode: boolean }>();
+defineProps<{ item?: SiteItem; isEditMode?: boolean; standalone?: boolean }>();
 
+const toast = useToast();
 const mode = ref<'encode' | 'decode'>('encode');
 const input = ref('');
 const copied = ref(false);
@@ -75,7 +77,12 @@ const clearContent = () => {
 
 const copyOutput = async () => {
   if (!output.value) return;
-  await navigator.clipboard?.writeText(output.value);
+  try {
+    await navigator.clipboard.writeText(output.value);
+  } catch {
+    toast.warning('无法访问剪贴板，请选中结果手动复制。');
+    return;
+  }
   copied.value = true;
   window.setTimeout(() => {
     copied.value = false;
@@ -84,7 +91,7 @@ const copyOutput = async () => {
 </script>
 
 <template>
-  <div class="codec-widget w-full h-full rounded-[18px] overflow-hidden flex flex-col">
+  <div class="codec-widget w-full h-full rounded-[18px] overflow-hidden flex flex-col" :class="{'standalone': standalone}">
     <div class="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-white/10">
       <div class="flex items-center gap-1 rounded-full bg-white/10 p-1">
         <button
@@ -121,6 +128,7 @@ const copyOutput = async () => {
     <div class="flex-1 min-h-0 grid grid-rows-2 gap-2 p-3">
       <textarea
           v-model="input"
+          :aria-label="mode === 'encode' ? '待编码的文本' : '待解码的 Base64'"
           data-wheel-allow="true"
           class="text-area"
           :placeholder="mode === 'encode' ? '输入要编码的文本' : '输入 Base64 内容'"
@@ -131,14 +139,16 @@ const copyOutput = async () => {
         <ToolWidgetState
             v-if="!hasInput"
             type="empty"
-            compact
+            :compact="!standalone"
+            :surface="standalone ? 'theme' : 'dark'"
             title="等待文本"
             :description="mode === 'encode' ? '输入文本后在本机生成 Base64' : '输入 Base64 后在本机解码'"
         />
         <ToolWidgetState
             v-else-if="hasError"
             type="error"
-            compact
+            :compact="!standalone"
+            :surface="standalone ? 'theme' : 'dark'"
             title="解析失败"
             :description="result.error"
         />
@@ -226,5 +236,31 @@ const copyOutput = async () => {
 .result-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.codec-widget.standalone {
+  flex: 1;
+  min-height: 0;
+  background: var(--settings-input-bg);
+  color: var(--settings-text);
+  border-color: var(--settings-border);
+  box-shadow: none;
+}
+.standalone .mode-btn, .standalone .icon-btn, .standalone .text-area, .standalone .result-box {
+  color: var(--settings-text);
+  background: var(--settings-surface);
+  border-color: var(--settings-border);
+  font-size: 14px;
+}
+.standalone .mode-btn {padding: 7px 12px}
+.standalone .icon-btn {width: 32px; height: 32px}
+.standalone .mode-btn.is-active, .standalone .icon-btn:hover {background: var(--accent-color); color: white}
+.standalone .text-area:focus {box-shadow: inset 0 0 0 2px var(--accent-color)}
+.standalone .result-text {color: var(--settings-text)}
+.standalone .text-area::placeholder, .standalone > div:last-child {color: var(--settings-text-secondary); font-size: 12px}
+.standalone :deep(.tool-state__title), .standalone :deep(.tool-state__desc) {font-size: 13px}
+@media (max-width: 350px) {
+  .standalone .mode-btn {font-size: 12px; padding: 6px}
+  .standalone .icon-btn {width: 24px; height: 24px}
 }
 </style>

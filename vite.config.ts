@@ -207,6 +207,7 @@ export default defineConfig(({ mode }) => {
                         main: resolve(__dirname, 'index.html'),
                         'sandbox-page': resolve(__dirname, 'src/sandbox-page.ts'),
                         background: resolve(__dirname, 'src/background.ts'),
+                        'clipboard-worker': resolve(__dirname, 'src/clipboard-worker.ts'),
                     }
                     : {
                         main: resolve(__dirname, 'index.html'),

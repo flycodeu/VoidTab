@@ -1,4 +1,5 @@
 import {fetchWithRetry} from './network';
+import {isPlaceholderIcon} from './iconPlaceholder';
 
 export type IconProvider =
     | 'browser_favicon'
@@ -775,6 +776,7 @@ async function probeImage(url: string, timeoutMs = 2500): Promise<{ width: numbe
         const timer = window.setTimeout(() => finish(null), timeoutMs);
 
         img.onload = () => {
+            if (isPlaceholderIcon(img)) return finish(null);
             finish({
                 width: Number(img.naturalWidth || 0),
                 height: Number(img.naturalHeight || 0),

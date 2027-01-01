@@ -1,637 +1,221 @@
 <script setup lang="ts">
-import {computed, inject, onMounted, onUnmounted, ref, nextTick, watch} from 'vue';
-import {useConfigStore} from '../../../stores/useConfigStore.ts';
-import {useUiStore} from '../../../stores/ui/useUiStore.ts';
-import {useToast} from '../../../shared/composables/useToast.ts';
-import {cloneConfigSnapshot} from '../../../shared/utils/configSnapshot.ts';
-import {tileStylePresets} from '../../../core/tiles/style.ts';
-import type {TileSize} from '../../../core/tiles/contracts.ts';
-import {resolveTileDefinition} from '../../../core/tiles/registry.ts';
-import {
-  cloneRuntimeTile,
-  getLegacyWidgetType,
-  getTileDesktopSize,
-  getWorkspaceTiles,
-  removeTile,
-} from '../../../core/tiles/tileAccess.ts';
-import {
-  cleanupDeletedMusicEmbedTile,
-  restoreMusicEmbedWidgetState,
-  type MusicEmbedCleanupSnapshot,
-} from '../../widgets/builtins/music-embed/cleanup.ts';
-
-// 组件
+import {computed, defineAsyncComponent, inject, ref} from 'vue';
+import {useConfigStore} from '../../../stores/useConfigStore';
+import {useUiStore} from '../../../stores/ui/useUiStore';
+import {useSiteMove} from '../../home/composables/useSiteMove';
+import {useDeleteConfirm} from '../../confirm-delete/composables/useDeleteConfirm';
+import {useToast} from '../../../shared/composables/useToast';
+import {tileStylePresets} from '../../../core/tiles/style';
+import {resolveTileDefinition} from '../../../core/tiles/registry';
+import {findTile, findWorkspace, getTileTitle, getTileDesktopSize, isSiteTile, touchRevision} from '../../../core/tiles/tileAccess';
+import {shortcutLimit} from '../../../core/tiles/gridMetrics';
+import {touchWorkspace} from '../../../core/tiles/siteFolders';
 import ContextMenuPanel from './ContextMenuPanel.vue';
-import ConfirmDialog from '../../../shared/ui/dialogs/ConfirmDialog.vue';
-import {PhTrash} from '@phosphor-icons/vue';
+
+defineProps<{editing?: boolean}>();
+const emit = defineEmits<{
+  (e: 'edit'): void;
+  (e: 'toggleEdit', groupId?: string): void;
+  (e: 'editWidgetSettings', item: unknown): void;
+  (e: 'openWidgets', groupId?: string): void;
+  (e: 'openSettings', tab?: string): void;
+  (e: 'openDevTools'): void;
+}>();
 
 const store = useConfigStore();
 const ui = useUiStore();
 const toast = useToast();
-const dialog = inject('dialog') as { openAddDialog: (gid: string) => void } | undefined;
+const moveTile = useSiteMove();
+const deletion = useDeleteConfirm();
+const dialog = inject<{openGroupDialog: () => void; openAddDialog: (gid: string, folderId?: string) => void}>('dialog');
+const menu = computed(() => ui.contextMenu);
+const group = computed(() => findWorkspace(store.config, menu.value.groupId));
+const tile = computed(() => findTile(group.value, menu.value.item?.id));
+const theme = computed(() => store.config.theme);
 
-// 菜单容器 Ref
-const menuRef = ref<HTMLElement | null>(null);
-const tileImportInput = ref<HTMLInputElement | null>(null);
-const importTargetGroupId = ref('');
-
-// ✅ 新增 emits：openSettings / openDevTools
-const emit = defineEmits<{
-  (e: 'edit'): void;
-  (e: 'toggleEdit'): void;
-  (e: 'editWidgetSettings', item: any): void;
-  (e: 'openWidgets', groupId?: string): void;
-
-  (e: 'openSettings'): void;     // ✅ 打开设置
-  (e: 'openDevTools'): void;     // ✅ 尝试打开 DevTools（F12）
-}>();
-
-// ========== 删除弹窗状态 ==========
-type DeleteTarget =
-    | { type: 'site' | 'widget'; groupId: string; siteId: string; title?: string }
-    | { type: 'group'; groupId: string; title?: string }
-    | null;
-
-const showDeleteModal = ref(false);
-const deleteTarget = ref<DeleteTarget>(null);
-
-type DeleteSnapshot =
-    | { type: 'site' | 'widget'; groupId: string; index: number; item: any; title: string; music?: MusicEmbedCleanupSnapshot | null }
-    | { type: 'group'; index: number; group: any; title: string };
-
-const restoreDeleted = (snapshot: DeleteSnapshot) => {
-  if (snapshot.type === 'group') {
-    if (store.config.layout.some((group: any) => group.id === snapshot.group.id)) {
-      toast.info(`「${snapshot.title}」已经在列表中。`);
-      return;
-    }
-    const index = Math.max(0, Math.min(snapshot.index, store.config.layout.length));
-    store.config.layout.splice(index, 0, cloneConfigSnapshot(snapshot.group));
-    void store.saveConfig();
-    toast.success(`已恢复分组「${snapshot.title}」。`);
-    ui.announce(`已恢复分组${snapshot.title}`);
-    return;
-  }
-
-  const group = store.config.layout.find((item: any) => item.id === snapshot.groupId);
-  if (!group) {
-    toast.error('原分组不存在，无法撤销这次移除。');
-    ui.announce('原分组不存在，无法撤销这次移除');
-    return;
-  }
-  const tiles = getWorkspaceTiles(group);
-  if (tiles.some((item: any) => item.id === snapshot.item.id)) {
-    toast.info(`「${snapshot.title}」已经在分组中。`);
-    return;
-  }
-  const index = Math.max(0, Math.min(snapshot.index, tiles.length));
-  tiles.splice(index, 0, cloneRuntimeTile(cloneConfigSnapshot(snapshot.item)));
-  restoreMusicEmbedWidgetState(store.config, snapshot.music);
-  void store.saveConfig();
-  toast.success(`已恢复「${snapshot.title}」。`);
-  ui.announce(`已恢复${snapshot.type === 'widget' ? '组件' : '网站'}${snapshot.title}`);
-};
-
-const getRuntimeItemTitle = (item: any, type: 'site' | 'widget') => {
-  if (item?.title) return item.title;
-  if (type === 'widget' && item) {
-    return getLegacyWidgetType(item) || '未命名组件';
-  }
-  return '未命名';
-};
-
-const openDeleteModal = () => {
-  if (!ui.contextMenu?.show) return;
-
-  const {type, groupId, item} = ui.contextMenu;
-
-  if (type === 'site' || type === 'widget') {
-    if (!groupId || !item?.id) {
-      toast.warning('当前项目缺少必要信息，无法删除。');
-      ui.announce('当前项目缺少必要信息，无法删除');
-      ui.closeContextMenu();
-      return;
-    }
-
-    deleteTarget.value = {
-      type,
-      groupId,
-      siteId: item?.id,
-      title: getRuntimeItemTitle(item, type),
-    };
-    showDeleteModal.value = true;
-  } else if (type === 'group') {
-    deleteTarget.value = {
-      type: 'group',
-      groupId: item?.id,
-      title: item?.title,
-    };
-    showDeleteModal.value = true;
-  }
-
-  ui.closeContextMenu();
-};
-
-const confirmDelete = () => {
-  const target = deleteTarget.value;
-  if (!target) {
-    showDeleteModal.value = false;
-    return;
-  }
-
-  let snapshot: DeleteSnapshot | null = null;
-
-  if (target.type === 'site' || target.type === 'widget') {
-    const group = store.config.layout.find((item: any) => item.id === target.groupId);
-    const tiles = group ? getWorkspaceTiles(group) : [];
-    const index = tiles.findIndex((item: any) => item.id === target.siteId);
-    const item = index >= 0 ? tiles[index] : null;
-    if (group && item) {
-      const music = cleanupDeletedMusicEmbedTile(store.config, item);
-      snapshot = {
-        type: target.type,
-        groupId: target.groupId,
-        index,
-        item: cloneRuntimeTile(cloneConfigSnapshot(item)),
-        title: getRuntimeItemTitle(item, target.type),
-        music,
-      };
-      removeTile(group, target.siteId);
-      void store.saveConfig();
-    }
-  } else if (target.type === 'group') {
-    const index = store.config.layout.findIndex((group: any) => group.id === target.groupId);
-    const group = index >= 0 ? store.config.layout[index] : null;
-    if (group) {
-      snapshot = {
-        type: 'group',
-        index,
-        group: cloneConfigSnapshot(group),
-        title: group.title || '未命名分组',
-      };
-      store.removeGroup(target.groupId);
-    }
-  }
-
-  showDeleteModal.value = false;
-  deleteTarget.value = null;
-
-  if (snapshot) {
-    void store.saveConfig();
-    const label = snapshot.type === 'group' ? '分组' : snapshot.type === 'widget' ? '组件' : '网站';
-    toast.warning(`已移除${label}「${snapshot.title}」。`, {
-      duration: 6000,
-      action: {
-        label: '撤销',
-        handler: () => restoreDeleted(snapshot),
-      },
-    });
-    ui.announce(`已移除${label}${snapshot.title}，可在通知中选择撤销`);
-  }
-};
-
-const cancelDelete = () => {
-  showDeleteModal.value = false;
-  deleteTarget.value = null;
-};
-
-// =====================
-// 自动避让
-// =====================
-const PAD = 12;
-const menuPos = ref({top: 0, left: 0, origin: 'top left', maxH: 0});
-
-function getPanelEl() {
-  return menuRef.value?.querySelector('.context-menu-panel-root') as HTMLElement | null;
+const AccountNotes = defineAsyncComponent(() => import('../../../shared/ui/dialogs/AccountNotes.vue'));
+const accountTarget = ref<{id: string; title: string}>();
+function openAccountNote() {
+  if (!tile.value) return;
+  accountTarget.value = {id: tile.value.id, title: getTileTitle(tile.value) || menu.value.item?.title || '卡片'};
 }
 
-async function recomputeMenuPosition() {
-  if (!ui.contextMenu?.show) return;
-
-  const rawTop = ui.contextMenu.y;
-  const rawLeft = ui.contextMenu.x;
-
-  menuPos.value = {top: rawTop, left: rawLeft, origin: 'top left', maxH: Math.max(120, window.innerHeight - PAD * 2)};
-
-  await nextTick();
-
-  const el = getPanelEl();
-  if (!el) return;
-
-  const rect = el.getBoundingClientRect();
-  const winW = window.innerWidth;
-  const winH = window.innerHeight;
-
-  let top = rawTop;
-  let left = rawLeft;
-
-  let originX: 'left' | 'right' = 'left';
-  if (left + rect.width > winW - PAD) {
-    left = winW - rect.width - PAD;
-    originX = 'right';
+const folder = computed(() => menu.value.type === 'folder'
+    ? group.value?.folders?.find(f => f.id === menu.value.item?.id) : undefined);
+const sizeEditor = computed(() => {
+  if (theme.value.showTileSizeMenu === false) return null;
+  const canvas = menu.value.canvas;
+  if (folder.value) {
+    const standard = {w:theme.value.folderLabel === 'right' && theme.value.showIconName ? 2 : 1,h:1};
+    const size = canvas ? {w:canvas.w,h:canvas.h} : folder.value.flowSize;
+    const cap = Math.max(1, theme.value.maxTileSpan || 6);
+    return {current:size || standard,standard,min:{w:1,h:1},max:{w:Math.min(shortcutLimit.w,cap,canvas?.maxWidth ?? cap),h:Math.min(shortcutLimit.h,cap)}};
   }
-  left = Math.max(PAD, left);
-
-  let originY: 'top' | 'bottom' = 'top';
-  if (top + rect.height > winH - PAD) {
-    const candidate = rawTop - rect.height;
-    if (candidate >= PAD) {
-      top = candidate;
-      originY = 'bottom';
-    } else {
-      top = winH - rect.height - PAD;
-      originY = 'bottom';
-    }
+  const item = tile.value;
+  if (!item) return null;
+  if (isSiteTile(item) && group.value?.workspaceLayout?.mode !== 'canvas') {
+    const standard = theme.value.siteLayoutMode === 'card'
+        ? {w: theme.value.siteCard?.w || 3, h:theme.value.siteCard?.h || 1} : {w:1,h:1};
+    const max = Math.max(1, theme.value.maxTileSpan || 6);
+    return {current:item.flowSize || standard, standard, min:{w:1,h:1}, max:{w:Math.min(max,shortcutLimit.w),h:Math.min(max,shortcutLimit.h)}};
   }
-  top = Math.max(PAD, top);
-
-  menuPos.value = {
-    top,
-    left,
-    origin: `${originY} ${originX}`,
-    maxH: Math.max(120, winH - PAD * 2),
-  };
-}
-
-watch(() => [ui.contextMenu.show, ui.contextMenu.x, ui.contextMenu.y, ui.contextMenu.type], async ([show]) => {
-  if (show) await recomputeMenuPosition();
-});
-
-const handleResize = async () => {
-  if (ui.contextMenu.show) await recomputeMenuPosition();
-};
-
-const menuStyle = computed(() => {
-  const isDark = store.config.theme.mode === 'dark';
-  return {
-    top: menuPos.value.top + 'px',
-    left: menuPos.value.left + 'px',
-    transformOrigin: menuPos.value.origin,
-    backgroundColor: isDark ? 'rgba(30, 30, 30, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-    border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(0, 0, 0, 0.1)',
-    color: isDark ? '#fff' : '#333',
-    backdropFilter: 'blur(12px)',
-    WebkitBackdropFilter: 'blur(12px)',
-    boxShadow: '0 8px 32px rgba(0, 0, 0, 0.2)',
-    maxHeight: menuPos.value.maxH + 'px',
-    overflowY: 'auto',
-  } as Record<string, any>;
-});
-
-const currentGroupName = computed(() => {
-  if (!ui.contextMenu.groupId) return '';
-  const g = store.config.layout.find((group: any) => group.id === ui.contextMenu.groupId);
-  return g ? g.title : '';
-});
-
-type SizeEditor = {
-  current: TileSize;
-  default: TileSize;
-  min: TileSize;
-  max: TileSize;
-  mobileFallback?: TileSize;
-  allowed?: TileSize[];
-};
-
-const clampSizeValue = (value: unknown, fallback: number, min: number, max: number) => {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(numeric)));
-};
-
-const cloneSize = (size: TileSize): TileSize => ({w: size.w, h: size.h});
-
-const sizeKey = (size: TileSize) => `${size.w}x${size.h}`;
-
-const uniqueSizes = (sizes: (TileSize | undefined)[]) => {
-  const seen = new Set<string>();
-  const result: TileSize[] = [];
-  for (const size of sizes) {
-    if (!size) continue;
-    const key = sizeKey(size);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(cloneSize(size));
-  }
-  return result;
-};
-
-const sizeEditor = computed<SizeEditor | null>(() => {
-  const {type, item} = ui.contextMenu;
-  // Site icons render at a fixed 1×1 cell in icon mode, so a size editor there is
-  // misleading. Only components (built-in/declarative/sandbox) expose sizing.
-  if (type !== 'widget' || !item?.id || !item.tileType) return null;
   const definition = resolveTileDefinition(item.tileType, store.config.tileInstalls);
   if (!('sizes' in definition)) return null;
-  const rules = definition.sizes;
-  const cap = clampSizeValue(store.config.theme?.maxTileSpan, 6, 1, 16);
-  const min = cloneSize(rules.min);
-  const max = {
-    w: Math.max(min.w, Math.min(rules.max.w, cap)),
-    h: Math.max(min.h, Math.min(rules.max.h, cap)),
-  };
-  const current = getTileDesktopSize(item);
-  return {
-    current: {
-      w: clampSizeValue(current.w, rules.default.w, min.w, max.w),
-      h: clampSizeValue(current.h, rules.default.h, min.h, max.h),
-    },
-    default: cloneSize(rules.default),
-    min,
-    max,
-    ...(rules.mobileFallback ? {mobileFallback: cloneSize(rules.mobileFallback)} : {}),
-    ...(rules.allowed?.length ? {allowed: uniqueSizes(rules.allowed)} : {}),
-  };
+  const {min, max, allowed, default: standard} = definition.sizes;
+  const cap = Math.min(16, Math.max(1, theme.value.maxTileSpan || 6));
+  const limit = {w: Math.max(min.w, Math.min(max.w, cap)), h: Math.max(min.h, Math.min(max.h, cap))};
+  if (canvas) limit.w = Math.min(limit.w,canvas.maxWidth);
+  const choices = allowed?.filter(s => s.w >= min.w && s.h >= min.h && s.w <= limit.w && s.h <= limit.h);
+  if (allowed?.length && !choices?.length) return null;
+  const current = canvas ? {w:canvas.w,h:canvas.h} : getTileDesktopSize(item);
+  const single = choices?.length === 1 ? choices[0] : min.w === limit.w && min.h === limit.h ? min : null;
+  if (single && single.w === current.w && single.h === current.h) return null;
+  return {min, max: limit, current, standard, allowed: choices};
 });
 
-const normalizeRequestedSize = (item: any, w: number, h: number): TileSize | null => {
-  const definition = resolveTileDefinition(item.tileType, store.config.tileInstalls);
-  if (!('sizes' in definition)) {
-    return {
-      w: clampSizeValue(w, 1, 1, 16),
-      h: clampSizeValue(h, 1, 1, 16),
-    };
-  }
-  const rules = definition.sizes;
-  const cap = clampSizeValue(store.config.theme?.maxTileSpan, 6, 1, 16);
-  const min = rules.min;
-  const max = {
-    w: Math.max(min.w, Math.min(rules.max.w, cap)),
-    h: Math.max(min.h, Math.min(rules.max.h, cap)),
-  };
-  const requested = {
-    w: clampSizeValue(w, rules.default.w, min.w, max.w),
-    h: clampSizeValue(h, rules.default.h, min.h, max.h),
-  };
-  if (rules.allowed?.length && !rules.allowed.some((size) => size.w === requested.w && size.h === requested.h)) {
-    return null;
-  }
-  return requested;
-};
+type Preset = keyof typeof tileStylePresets;
+const activePreset = computed(() => {
+  const style = tile.value?.styleOverride;
+  if (!style) return null;
+  return (Object.keys(tileStylePresets) as Preset[]).find(id => {
+    const preset = tileStylePresets[id];
+    return style.radius === preset.radius && style.accent === preset.accent;
+  }) ?? 'custom';
+});
 
-// --- 事件处理 ---
-const moveTo = (targetGroupId: string) => {
-  if (targetGroupId === ui.contextMenu.groupId) return;
-  if ((ui.contextMenu.type === 'site' || ui.contextMenu.type === 'widget') && ui.contextMenu.item) {
-    store.moveSite(ui.contextMenu.groupId, targetGroupId, ui.contextMenu.item.id);
-  }
-  ui.closeContextMenu();
-};
+function setAppearance(preset: Preset | null) {
+  const item = tile.value;
+  if (!item || preset === activePreset.value) return;
+  const ok = preset
+    ? store.updateTileStyleOverride(menu.value.groupId, item.id, {...tileStylePresets[preset]})
+    : store.resetTileStyleOverride(menu.value.groupId, item.id);
+  if (!ok) toast.warning('无法更新外观，请重新选择项目。');
+}
 
-const handleAddSite = () => {
-  if (dialog && ui.contextMenu.groupId) dialog.openAddDialog(ui.contextMenu.groupId);
-  ui.closeContextMenu();
-};
-
-const handleAddWidgetRequest = () => {
-  emit('openWidgets', ui.contextMenu.groupId);
-  ui.closeContextMenu();
-};
-
-const handleOpenDesigner = () => {
-  window.dispatchEvent(new CustomEvent('voidtab:open-designer'));
-  ui.closeContextMenu();
-};
-
-const safeFilename = (value: string) =>
-    String(value || 'tile')
-        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
-        .replace(/\s+/g, '-')
-        .slice(0, 80) || 'tile';
-
-const handleExportTile = () => {
-  const {groupId, item} = ui.contextMenu;
-  if (!groupId || !item?.id) {
-    toast.warning('当前项目缺少必要信息，无法导出。');
-    ui.closeContextMenu();
+const customSiteSize = computed(() => !!tile.value && isSiteTile(tile.value) && !!tile.value.flowSize &&
+    group.value?.workspaceLayout?.mode !== 'canvas');
+function resetSiteSize(){
+  const item=tile.value;
+  if(!item || !isSiteTile(item) || !customSiteSize.value)return;
+  delete item.flowSize;
+  touchRevision(item);
+  void store.saveConfig();
+}
+function resize(width: number, height: number) {
+  const item = tile.value;
+  const limits = sizeEditor.value;
+  if (!limits || limits.current.w === width && limits.current.h === height) return;
+  if (menu.value.canvas) {
+    menu.value.canvas.resize(width,height);
     return;
   }
-
-  const payload = store.exportTileInstanceForShare(groupId, item.id);
-  if (!payload) {
-    toast.warning('这个卡片已经不在当前分组中。');
-    ui.closeContextMenu();
+  if (folder.value && group.value) {
+    folder.value.flowSize = {w:width,h:height};
+    touchWorkspace(group.value);
+    void store.saveConfig();
     return;
   }
-
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {type: 'application/json'});
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${safeFilename(item.title || item.id)}.voidtile-instance`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-
-  const removedCount = payload.sanitized.sensitiveFieldsRemoved.length;
-  toast.success(removedCount > 0 ? `已导出卡片实例，并移除 ${removedCount} 个敏感字段。` : '已导出卡片实例。');
-  ui.closeContextMenu();
-};
-
-const handleImportTileRequest = () => {
-  if (!ui.contextMenu.groupId) {
-    toast.warning('请先选择要导入到的分组。');
-    ui.closeContextMenu();
+  if (!item) return;
+  if (isSiteTile(item) && group.value?.workspaceLayout?.mode !== 'canvas') {
+    if (width === limits.standard.w && height === limits.standard.h) delete item.flowSize;
+    else item.flowSize = {w:width,h:height};
+    touchRevision(item);
+    void store.saveConfig();
     return;
   }
-  importTargetGroupId.value = ui.contextMenu.groupId;
-  tileImportInput.value && (tileImportInput.value.value = '');
-  tileImportInput.value?.click();
-  ui.closeContextMenu();
-};
+  if (width < limits.min.w || height < limits.min.h || width > limits.max.w || height > limits.max.h
+      || !store.updateItemSize(menu.value.groupId, item.id, width, height)) {
+    toast.warning('这张卡片不支持该尺寸。');
+  }
+}
 
-const handleTileImportFile = async (event: Event) => {
-  const input = event.target as HTMLInputElement | null;
-  const file = input?.files?.[0];
-  if (!file) return;
+function folderIntent(intent: 'manage'|'rename'|'dissolve') {
+  const {item,groupId} = menu.value;
+  ui.folderDialog = intent === 'manage' ? {mode:'edit',groupId,folderId:item.id}
+    : {mode:intent === 'rename' ? 'view':'edit',groupId,folderId:item.id,intent};
+}
+function folderPreview(preview?: '2x2'|'3x3') {
+  const workspace = group.value;
+  const folder = workspace?.folders?.find(f => f.id === menu.value.item?.id);
+  if (!workspace || !folder || folder.preview === preview) return;
+  if (preview) folder.preview = preview;
+  else delete folder.preview;
+  touchWorkspace(workspace);
+  void store.saveConfig();
+}
+function shiftGroup(by: number) {
+  const list = store.config.layout;
+  const index = list.findIndex(g => g.id === menu.value.groupId);
+  if (index < 0 || !list[index+by]) return;
+  list.splice(index+by,0,...list.splice(index,1));
+  void store.saveConfig();
+}
 
+function moveTo(targetId: string) {
+  if (tile.value && !moveTile(menu.value.groupId, targetId, tile.value.id)) {
+    toast.warning('无法移动，请检查目标分组。');
+  }
+}
+
+async function copyLink() {
+  const item = tile.value;
+  if (!item || !isSiteTile(item)) return;
   try {
-    const raw = JSON.parse(await file.text());
-    const result = store.importTileInstanceToGroup(importTargetGroupId.value, raw);
-    if (result.success) {
-      toast.success('已导入卡片实例。');
-      return;
-    }
-    toast.error(result.message || '导入卡片实例失败。');
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '导入卡片实例失败。');
-  } finally {
-    if (input) input.value = '';
+    await navigator.clipboard.writeText(item.url);
+    toast.success('链接已复制', {duration: 1800});
+  } catch {
+    toast.warning('复制失败，请在编辑网站中复制链接。');
   }
-};
+}
 
-const activePreset = computed<'clean' | 'soft' | 'vivid' | null>(() => {
-  const {groupId, item} = ui.contextMenu;
-  if (!groupId || !item?.id) return null;
-  const group = (store.config.layout as any[]).find((g: any) => g.id === groupId);
-  const found = group?.tiles?.find((t: any) => t.id === item.id) || item;
-  const s = found?.styleOverride;
-  if (!s) return null;
-  if (s.radius === tileStylePresets.clean.radius && s.accent === tileStylePresets.clean.accent) return 'clean';
-  if (s.radius === tileStylePresets.soft.radius && s.accent === tileStylePresets.soft.accent) return 'soft';
-  if (s.radius === tileStylePresets.vivid.radius && s.accent === tileStylePresets.vivid.accent) return 'vivid';
-  return null;
-});
+function openDelete() {
+  const {type, groupId, item} = menu.value;
+  if (type === 'group') deletion.open({kind: 'group', groupId});
+  if (type === 'site' || type === 'widget') deletion.open({kind: type, groupId, siteId: item.id});
+}
 
-const handleStylePreset = (preset: 'clean' | 'soft' | 'vivid') => {
-  const {groupId, item} = ui.contextMenu;
-  if (!groupId || !item?.id) {
-    toast.warning('当前项目缺少必要信息，无法设置外观。');
-    ui.closeContextMenu();
-    return;
-  }
-  if (activePreset.value === preset) {
-    const success = store.resetTileStyleOverride(groupId, item.id);
-    toast[success ? 'success' : 'warning'](success ? '已恢复默认外观。' : '这个卡片已经不在当前分组中。');
-  } else {
-    const success = store.updateTileStyleOverride(groupId, item.id, {...tileStylePresets[preset]});
-    toast[success ? 'success' : 'warning'](success ? '已更新这个卡片的实例外观。' : '这个卡片已经不在当前分组中。');
-  }
-  ui.closeContextMenu();
-};
-
-const handleResetStyle = () => {
-  const {groupId, item} = ui.contextMenu;
-  if (!groupId || !item?.id) {
-    toast.warning('当前项目缺少必要信息，无法重置。');
-    ui.closeContextMenu();
-    return;
-  }
-  const success = store.resetTileStyleOverride(groupId, item.id);
-  toast[success ? 'success' : 'warning'](success ? '已恢复默认外观。' : '这个卡片已经不在当前分组中。');
-  ui.closeContextMenu();
-};
-
-const handleResizeItem = (w: number, h: number) => {
-  if (ui.contextMenu.item && ui.contextMenu.groupId) {
-    const nextSize = normalizeRequestedSize(ui.contextMenu.item, w, h);
-    if (!nextSize) {
-      toast.warning('这个尺寸不在该卡片允许范围内。');
-      ui.closeContextMenu();
-      return;
-    }
-    const success = store.updateItemSize(ui.contextMenu.groupId, ui.contextMenu.item.id, nextSize.w, nextSize.h);
-    if (success === false) toast.warning('这个尺寸不在该卡片允许范围内。');
-  }
-  ui.closeContextMenu();
-};
-
-const handleToggleGlobalEdit = () => {
-  emit('toggleEdit');
-  ui.closeContextMenu();
-};
-
-const handleConfigWidget = () => {
-  if (ui.contextMenu.item) {
-    emit('editWidgetSettings', ui.contextMenu.item);
-  }
-  ui.closeContextMenu();
-};
-
-// ✅ 新增：打开设置
-const handleOpenSettings = () => {
-  emit('openSettings');
-  ui.closeContextMenu();
-};
-
-// ✅ 新增：尝试打开 DevTools（由上层决定怎么处理）
-const handleOpenDevTools = () => {
-  emit('openDevTools');
-  ui.closeContextMenu();
-};
-
-const deleteTitle = computed(() => '确认删除？');
-const deleteMessage = computed(() => {
-  const t = deleteTarget.value?.type === 'group' ? '分组' : deleteTarget.value?.type === 'widget' ? '组件' : '图标';
-  return ['确认后会先移出当前列表，', `你可以在通知中点击撤销恢复这个${t}。`];
-});
-
-const handleClickOutside = (event: Event) => {
-  if (!ui.contextMenu.show) return;
-  const target = event.target;
-  if (menuRef.value && target instanceof Node && menuRef.value.contains(target)) return;
-  ui.closeContextMenu();
-};
-
-const handleKeydown = (e: KeyboardEvent) => {
-  if (e.key !== 'Escape') return;
-  if (showDeleteModal.value) {
-    showDeleteModal.value = false;
-    return;
-  }
-  ui.closeContextMenu();
-};
-
-onMounted(() => {
-  window.addEventListener('resize', handleResize);
-  window.addEventListener('pointerdown', handleClickOutside, true);
-  window.addEventListener('keydown', handleKeydown);
-});
-
-onUnmounted(() => {
-  window.removeEventListener('resize', handleResize);
-  window.removeEventListener('pointerdown', handleClickOutside, true);
-  window.removeEventListener('keydown', handleKeydown);
-});
+function openDesigner() {
+  window.dispatchEvent(new CustomEvent('voidtab:open-designer'));
+}
 </script>
 
 <template>
-  <div
-      ref="menuRef"
-      class="fixed z-[99999]"
-      :style="{ pointerEvents: ui.contextMenu.show ? 'auto' : 'none' }"
-  >
+  <Teleport to="body">
+    <AccountNotes v-if="accountTarget" :target="accountTarget" @close="accountTarget = undefined" />
     <ContextMenuPanel
-        :show="ui.contextMenu.show"
-        :styleObj="menuStyle"
-        :menuType="ui.contextMenu.type"
+        @account-note="openAccountNote"
+        v-if="menu.show"
+        :key="[menu.type, menu.groupId, menu.item?.id, menu.x, menu.y].join(':')"
+        :menu="menu"
+        :editing="editing"
         :groups="store.config.layout"
-        :currentGroupId="ui.contextMenu.groupId"
-        :currentGroupName="currentGroupName"
-        :sizeEditor="sizeEditor"
-        :activePreset="activePreset"
-        :showAppearance="store.config.theme?.showTileAppearanceMenu !== false"
-        :showSizeEditor="store.config.theme?.showTileSizeMenu !== false"
-        :showDesigner="store.config.theme?.showDesignerMenu !== false"
-        :showImportTile="store.config.theme?.showImportTileMenu !== false"
-        :showDevTools="store.config.theme?.showDevToolsMenu !== false"
-        @toggleGlobalEdit="handleToggleGlobalEdit"
+        :size-editor="sizeEditor"
+        :custom-site-size="customSiteSize"
+        @reset-site-size="resetSiteSize"
+        :active-preset="activePreset"
+        :show-appearance="theme.showTileAppearanceMenu !== false"
+        :show-designer="theme.homeStyle === 'classic' && theme.showDesignerMenu === true"
+        :show-dev-tools="theme.showDevToolsMenu === true"
+        @close="ui.closeContextMenu"
+        @new-group="dialog?.openGroupDialog()"
+        @toggle-global-edit="emit('toggleEdit', menu.groupId)"
         @move="moveTo"
-        @delete="openDeleteModal"
-        @resize="handleResizeItem"
-        @addSite="handleAddSite"
-        @addWidget="handleAddWidgetRequest"
-        @openDesigner="handleOpenDesigner"
-        @importTile="handleImportTileRequest"
-        @exportTile="handleExportTile"
-        @stylePreset="handleStylePreset"
-        @resetStyle="handleResetStyle"
-        @configWidget="handleConfigWidget"
-        @openSettings="handleOpenSettings"
-        @openDevTools="handleOpenDevTools"
-        @edit="() => { emit('edit'); ui.closeContextMenu(); }"
+        @delete="openDelete"
+        @resize="resize"
+        @folder="mode => ui.folderDialog = {groupId: menu.groupId, siteId: menu.item?.id, mode}"
+        @folder-intent="folderIntent"
+        @folder-preview="folderPreview"
+        @shift-group="shiftGroup"
+        @unfolder="moveTo(menu.groupId)"
+        @add-site="dialog?.openAddDialog(menu.groupId,menu.type==='folder'?menu.item.id:undefined)"
+        @add-widget="emit('openWidgets', menu.groupId)"
+        @open-designer="openDesigner"
+        @style-preset="setAppearance"
+        @copy-link="copyLink"
+        @config-widget="emit('editWidgetSettings', menu.item)"
+        @open-settings="tab=>emit('openSettings',tab)"
+        @open-dev-tools="emit('openDevTools')"
+        @edit="emit('edit')"
     />
-  </div>
-  <input
-      ref="tileImportInput"
-      class="hidden"
-      type="file"
-      accept=".voidtile-instance,.json,.voidtab-tile.json,application/json"
-      @change="handleTileImportFile"
-  />
-  <ConfirmDialog
-      :show="showDeleteModal"
-      :title="deleteTitle"
-      :message="deleteMessage"
-      confirmText="确认删除"
-      cancelText="取消"
-      :danger="true"
-      @cancel="cancelDelete"
-      @confirm="confirmDelete"
-  >
-    <template #icon>
-      <PhTrash :size="32" weight="duotone"/>
-    </template>
-  </ConfirmDialog>
+  </Teleport>
 </template>

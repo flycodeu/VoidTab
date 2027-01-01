@@ -1,3 +1,4 @@
+import {iconDensityPresets} from '../theme/densityPresets';
 import type {ConfigV5} from './types';
 import {buildTemplateLayout} from '../templates/presets';
 import {cloneDefaultMemoCategories, cloneDefaultMemoNotes} from './memoNotes';
@@ -32,10 +33,21 @@ export const defaultConfig: ConfigV5 = {
         templates: cloneDefaultAiPromptTemplates(),
     },
 
-    layout: buildTemplateLayout('clean'),
+    layout: buildTemplateLayout('home'),
 
     theme: {
         mode: 'light',
+        homeStyle: 'modern',
+        centerNav: true,
+        folderGrid: 'auto',
+        folderLabel: 'bottom',
+        homeBackground: 'lake',
+        sidebarWidth: 54,
+        sidebarOpacity: 40,
+        sidebarIconsOnly: false,
+        sidebarAutoHide: false,
+        rememberGroup: false,
+        wheelSwitch: true,
         sidebarPos: 'left',
         showSidebar: true,
         showTime: true,
@@ -52,24 +64,22 @@ export const defaultConfig: ConfigV5 = {
         blur: 20,
         opacity: 0.6,
         wallpaper: '',
-        accent: '#007AFF',
+        accent: '#147C80',
 
-        techFont: true,
+        techFont: false,
         breathingLight: false,
         neonGlow: false,
 
-        iconSize: 60,
-        radius: 16,
-        gap: 24,
+        ...iconDensityPresets.normal,
 
         showIconName: true,
         showWidgetName: true,
-        iconTextSize: 12,
         icon: 'Folder',
 
         density: 'normal',
 
-        showLogoText: false,
+        showLogoText: true,
+        showSidebarTitle: false,
         customLogoText: 'VoidTab',
 
         showGroupCount: false,

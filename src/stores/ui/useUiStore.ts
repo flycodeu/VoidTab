@@ -1,7 +1,8 @@
 import {defineStore} from 'pinia';
 import {ref} from 'vue';
+import type {FlowGridOptions} from '../../core/tiles/gridMetrics';
 
-export type ContextMenuType = 'site' | 'group' | 'blank' | 'widget';
+export type ContextMenuType = 'site' | 'group' | 'blank' | 'widget' | 'folder';
 
 export interface ContextMenuState {
     show: boolean;
@@ -10,6 +11,7 @@ export interface ContextMenuState {
     type: ContextMenuType;
     item: any | null;
     groupId: string;
+    canvas?: {w:number; h:number; maxWidth:number; resize:(w:number,h:number)=>void};
 }
 
 export interface DragState {
@@ -19,6 +21,10 @@ export interface DragState {
 }
 
 export const useUiStore = defineStore('ui', () => {
+    // Preview changes must not be picked up by the configuration autosave.
+    const gridPreview = ref<FlowGridOptions | null>(null);
+    const gridSpace = ref({width: 0, canvas: false});
+    const folderDialog = ref<{groupId: string; folderId?: string; intent?: 'rename'|'dissolve'; siteId?: string; mergeWithId?: string; mode: 'create' | 'edit' | 'view' | 'move'} | null>(null);
     const announcement = ref('');
     let announcementTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -78,10 +84,11 @@ export const useUiStore = defineStore('ui', () => {
 
     const closeContextMenu = () => {
         contextMenu.value.show = false;
+        delete contextMenu.value.canvas;
     };
 
     const setDragState = (isDragging: boolean, fromGroupId: string = '', item: any = null) => {
-        dragState.value = {isDragging, fromGroupId, item};
+        Object.assign(dragState.value, {isDragging, fromGroupId, item});
     };
 
     const setGroupSorting = (val: boolean) => {
@@ -114,6 +121,9 @@ export const useUiStore = defineStore('ui', () => {
     };
 
     return {
+        gridPreview,
+        gridSpace,
+        folderDialog,
         announcement,
         contextMenu,
         dragState,

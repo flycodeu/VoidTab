@@ -122,6 +122,7 @@ export function getTileDesktopSize(tile: TileInstance) {
 }
 
 export function setTileSize(tile: TileInstance, w: number, h: number) {
+    if (tile.layouts.desktop.w === w && tile.layouts.desktop.h === h) return;
     tile.layouts = {
         ...tile.layouts,
         desktop: {...tile.layouts.desktop, w, h},
@@ -130,6 +131,7 @@ export function setTileSize(tile: TileInstance, w: number, h: number) {
 }
 
 export function setTileTitle(tile: TileInstance, title: string) {
+    if (tile.title === title) return;
     tile.title = title;
     touchRevision(tile);
 }
@@ -152,6 +154,7 @@ export function createWorkspace(input: Partial<Workspace> = {}): Workspace {
         ...(input.iconColor ? {iconColor: input.iconColor} : {}),
         ...(input.iconBgColor ? {iconBgColor: input.iconBgColor} : {}),
         workspaceLayout: input.workspaceLayout || cloneDefaultWorkspaceLayout(),
+        ...(input.folders?.length ? {folders: input.folders.map(folder => ({...folder}))} : {}),
         tiles: (input.tiles || []).map(cloneRuntimeTile),
         revision: input.revision ? {...input.revision} : createRevisionStamp(now),
     };
@@ -167,6 +170,8 @@ export function createSiteTile(site: Partial<SiteTile>): SiteTile {
         tileType: 'site',
         title: site.title || '',
         url: site.url || '',
+        ...(site.flowSize ? {flowSize: {...site.flowSize}} : {}),
+        ...(site.folderId ? {folderId: site.folderId} : {}),
         bgColor: site.bgColor || '#3b82f6',
         iconType: site.iconType || 'auto',
         iconValue: site.iconValue || '',

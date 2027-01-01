@@ -2,9 +2,10 @@
 import {computed, onUnmounted, ref, watch} from 'vue';
 import {PhGlobe} from '@phosphor-icons/vue';
 import type {SiteItem, BookmarkDensity} from '../../../core/config/types.ts';
-import {resolvePhosphorIcon} from '../../../shared/icons/phosphorIconMap';
+import {resolvePhosphorIcon} from '../../../shared/icons/lazyPhosphorIcon';
 import {warmBrowserIconUrl} from '../../../shared/utils/iconPreloader';
-import {getSiteBrandPreset, getFallbackGradient} from '../../../shared/utils/brandIcons';
+import {isPlaceholderIcon} from '../../../shared/utils/iconPlaceholder';
+import {getSiteBrandPreset, iconForeground, siteGradient} from '../../../shared/utils/brandIcons';
 
 const props = defineProps<{
   item: SiteItem;
@@ -64,18 +65,8 @@ const bg = computed(() => {
   if (brandPreset.value?.bgColor) {
     return brandPreset.value.bgColor;
   }
-  if (props.item.bgColor && props.item.bgColor !== '#ffffff') {
-    return props.item.bgColor;
-  }
-  const usesFallbackSurface = props.item.iconType === 'text'
-      || props.hasError
-      || props.lowQuality
-      || (props.isAuto && !imageLoaded.value && !hasBrandSvg.value);
-
-  if (usesFallbackSurface) {
-    return getFallbackGradient(props.text || props.item.title || props.item.url || 'Site');
-  }
-  return props.item.bgColor || '#3b82f6';
+  if (props.isAuto) return siteGradient(props.item.title || '', props.item.url || '');
+  return props.item.bgColor || siteGradient(props.text, '');
 });
 
 const PhosphorIcon = computed(() => {
@@ -90,6 +81,7 @@ const PhosphorIcon = computed(() => {
 
 // 核心逻辑：根据文字长度和密度动态计算字号
 const dynamicFontSize = computed(() => {
+  if (props.isAuto) return props.size * (props.text.length === 1 ? .49 : /[\u4e00-\u9fff]/.test(props.text) ? .36 : .4);
   let baseSize = props.textFontSize;
 
   if (props.density === 'compact') {
@@ -133,7 +125,7 @@ const isCurrentImage = (event: Event) => event.target === imageElement.value
 const handleImageLoad = (event: Event) => {
   if (!isCurrentImage(event) || imageFailed.value) return;
   const img = event.target as HTMLImageElement;
-  if (!img.naturalWidth || !img.naturalHeight) {
+  if (!img.naturalWidth || !img.naturalHeight || isPlaceholderIcon(img)) {
     handleImageError(event);
     return;
   }
@@ -178,7 +170,8 @@ onUnmounted(() => {
   <div
       class="site-icon-container flex items-center justify-center text-white overflow-hidden relative select-none"
       :style="{
-      background: isImageMode ? 'transparent' : bg,
+      background: isImageMode ? '#f8fafc' : bg,
+      color: isAuto ? undefined : iconForeground(item.bgColor),
       width: size + 'px',
       height: size + 'px',
       borderRadius: radius + 'px'
@@ -187,7 +180,7 @@ onUnmounted(() => {
     <!-- 1. 品牌级官方高清 SVG -->
     <div
         v-if="hasBrandSvg && brandPreset"
-        class="w-[58%] h-[58%] flex items-center justify-center pointer-events-none drop-shadow-sm"
+        class="brand-mark w-[65%] h-[65%] flex items-center justify-center pointer-events-none drop-shadow-sm"
         :style="{ color: brandPreset.color || '#ffffff' }"
         v-html="brandPreset.svg"
     />
@@ -213,9 +206,10 @@ onUnmounted(() => {
     <!-- 3. 文字降级 (采用优雅渐变与轻微立体投影) -->
     <span
         v-if="shouldShowText"
-        class="relative z-10 font-bold select-none leading-none flex items-center justify-center text-center px-0.5 tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+        class="relative z-10 font-semibold select-none leading-none flex items-center justify-center text-center px-0.5"
         :style="{
           fontSize: dynamicFontSize + 'px',
+          textShadow: '0 1px 2px #0d1b3d26',
           maxWidth: '96%',
           whiteSpace: 'nowrap',
           overflow: 'hidden',

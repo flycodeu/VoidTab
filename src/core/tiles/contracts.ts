@@ -42,6 +42,7 @@ export interface WorkspaceLayoutProfile {
 
 export interface WorkspaceLayout {
     mode: 'flow' | 'canvas';
+    manualOrder?: boolean;
     profiles: Partial<Record<LayoutProfileId, WorkspaceLayoutProfile>>;
 }
 
@@ -66,6 +67,8 @@ export interface TileBase {
  * top level. Component-specific parameters belong exclusively in settings.
  */
 export interface SiteTile extends TileBase {
+    flowSize?: TileSize;
+    folderId?: string;
     tileType: 'site';
     url: string;
     icon?: string;
@@ -503,7 +506,18 @@ export type ResolvedTileDefinition =
     | (TileManifestWire & {packageRef: {id: string; version: string; hash: string}})
     | BuiltinTileRegistration;
 
+export interface SiteFolder {
+    /** Index among visible desktop entries. Older folders default to leading slots. */
+    flowIndex?: number;
+    flowSize?: TileSize;
+    layouts?: TileLayouts;
+    preview?: '2x2' | '3x3';
+    id: string;
+    title: string;
+}
+
 export interface Workspace {
+    folders?: SiteFolder[];
     id: string;
     title: string;
     icon: string;

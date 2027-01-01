@@ -8,6 +8,7 @@ import {
   PhWarning,
   PhCheck,
   PhCode,
+  PhDatabase,
   PhTrash,
   PhArrowsClockwise,
   PhUploadSimple
@@ -19,7 +20,7 @@ import {migrateConfig} from '../../../../core/config/migrate.ts';
 import {normalizeConfig} from '../../../../core/config/normalize.ts';
 import {mergeLocalSensitiveFields} from '../../../../core/config/sensitive.ts';
 import {isConfigVersionTooNew, preflightConfigForReader} from '../../../../core/config/preflight.ts';
-import {createImportValidationMessages, validateImportedConfig} from '../../../../core/config/validate.ts';
+import {createImportValidationMessages, unwrapLegacyGroups, validateImportedConfig} from '../../../../core/config/validate.ts';
 import {createConfigV6SyncExport, restoreConfigV6FromSyncExportWithReport} from '../../../../core/sync/v6Channel.ts';
 import {migrateV5ToV6} from '../../../../core/config/migrateV5ToV6.ts';
 import {normalizeConfigV6} from '../../../../core/config/v6.ts';
@@ -42,6 +43,7 @@ const bookmarkInput = ref<HTMLInputElement | null>(null);
 
 // --- 弹窗相关状态：导入覆盖 ---
 const showConfirm = ref(false);
+const importing = ref(false);
 const pendingData = ref<any>(null);
 const pendingImportMessages = ref<string[]>([]);
 const showV6SyncConfirm = ref(false);
@@ -92,6 +94,7 @@ const handleExport = () => {
   a.href = URL.createObjectURL(new Blob([JSON.stringify(exportData, null, 2)], {type: 'application/json'}));
   a.download = 'voidtab-backup.v6.json';
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 0);
   showFeedback(true, '已导出 JSON（不含 AI Key、WebDAV 密码和临时 Token）');
 };
 
@@ -132,7 +135,7 @@ const handleImport = (e: Event) => {
   const r = new FileReader();
   r.onload = (ev) => {
     try {
-      const raw = JSON.parse(String(ev.target?.result ?? ''));
+      const raw = unwrapLegacyGroups(JSON.parse(String(ev.target?.result ?? '')));
       if (!raw || typeof raw !== 'object') {
         showFeedback(false, '导入失败：不是有效的配置 JSON');
         return;
@@ -156,7 +159,7 @@ const handleImport = (e: Event) => {
           });
           const recoveryCount = restored.recoveryRecords.length;
           pendingImportMessages.value = [
-            '将导入备份配置；本地组件安装记录和运行时缓存不会被覆盖。',
+            '将替换当前分组、网站和外观设置，保留本地组件包与运行数据。',
             ...(recoveryCount > 0
                 ? [`检测到 ${recoveryCount} 条恢复记录，导入后可在“同步”页查看缺失组件包、布局重叠或冲突提示。`]
                 : []),
@@ -188,7 +191,8 @@ const handleImport = (e: Event) => {
 
 // 用户点击“确认覆盖”后执行导入
 const executeImport = async () => {
-  if (!pendingData.value) return;
+  if (!pendingData.value || importing.value) return;
+  importing.value = true;
 
   try {
     const raw = pendingData.value;
@@ -218,8 +222,9 @@ const executeImport = async () => {
       ns.syncSchemaChannel = cur.syncSchemaChannel;
     }
 
+    ns.syncCustomTiles = cur.syncCustomTiles;
     next.sync = ns;
-    store.config = next;
+    if (!await store.replaceFromBackup(next, isV6WirePayload(raw))) return;
 
     showConfirm.value = false;
     pendingData.value = null;
@@ -231,8 +236,10 @@ const executeImport = async () => {
     if (isConfigVersionTooNew(error)) {
       showFeedback(false, `导入失败：备份需要 v${error.foundVersion} 客户端；当前数据未改动`);
     } else {
-      showFeedback(false, '导入时发生未知错误');
+      showFeedback(false, '无法导入，请检查备份格式或本地存储空间');
     }
+  } finally {
+    importing.value = false;
   }
 };
 
@@ -265,24 +272,28 @@ const handleBookmarkUpload = (event: Event) => {
   const reader = new FileReader();
   reader.onload = (e) => {
     const content = e.target?.result as string;
-    if (!content) return;
+    if (!content) {
+      showFeedback(false, '书签文件为空，请重新选择');
+      return;
+    }
 
     const result = store.importBookmarks(content);
 
     if (result.success) {
       const duplicateCount = Number(result.duplicateCount || 0);
       const invalidCount = Number(result.skippedInvalid || 0);
-      const baseMsg = result.message || `导入成功！新增 ${result.groupCount} 个分组，${result.count} 个书签`;
+      const baseMsg = result.count ? `已导入 ${result.groupCount} 个分组、${result.count} 个书签` : '没有新增书签';
       const suffix = [
         duplicateCount > 0 ? `已跳过 ${duplicateCount} 个重复 URL` : '',
         invalidCount > 0 ? `已跳过 ${invalidCount} 个无效 URL` : '',
       ].filter(Boolean).join('，');
-      showFeedback(true, suffix ? `${baseMsg}；${suffix}` : baseMsg);
+      showFeedback(true, suffix ? `${baseMsg}，${suffix}` : baseMsg);
     } else {
       showFeedback(false, result.message || '导入失败');
     }
   };
 
+  reader.onerror = () => showFeedback(false, '无法读取书签文件，请重新选择');
   reader.readAsText(file);
   (event.target as HTMLInputElement).value = '';
 };
@@ -292,15 +303,6 @@ const handleBookmarkUpload = (event: Event) => {
 // ===============================
 const browserSyncSupported = isBrowserBookmarksSupported();
 const browserSyncBusy = ref(false);
-const bookmarkImportModeLabel = computed(() =>
-    browserSyncSupported ? '扩展直读 / HTML 文件' : 'HTML 文件导入',
-);
-const bookmarkSyncHint = computed(() =>
-    browserSyncSupported
-        ? '同名分组合并，重复网址跳过；写入浏览器时保存到「VoidTab」文件夹。'
-        : '普通网页没有书签 API，直读或写入浏览器需使用扩展版。',
-);
-
 const ensureBookmarkPermission = async () => {
   if (await hasBookmarksPermission()) return true;
   const granted = await requestBookmarksPermission();
@@ -378,16 +380,7 @@ const executeResetAll = async () => {
   showReset2.value = false;
 
   try {
-    // store 里实现 resetToDefault（下面我给完整 store 代码）
-    await (store as any).resetToDefault?.();
-
-    // 如果 store 没实现，给提示（理论不会走到这）
-    if (!(store as any).resetToDefault) {
-      showFeedback(false, 'resetToDefault 未实现，请先在 useConfigStore 添加该方法');
-      return;
-    }
-
-    // ✅ 强制刷新，确保所有页面/Pinia状态/缓存都回到干净状态
+    await store.resetToDefault();
     location.reload();
   } catch {
     showFeedback(false, '恢复默认设置失败，请稍后重试');
@@ -396,150 +389,55 @@ const executeResetAll = async () => {
 </script>
 
 <template>
-  <div class="space-y-6 animate-fade-in">
-    <!-- 导出 / 导入 JSON -->
-    <div class="p-5 rounded-2xl border border-[var(--glass-border)] bg-[var(--modal-input-bg)] space-y-4">
-      <div class="flex justify-between items-center">
-        <h3 class="font-bold text-sm">导出数据</h3>
-
-        <div class="flex items-center gap-2">
-          <button
-              @click="handleExportHtml"
-              class="px-4 py-2 rounded-lg border border-current/20 text-xs font-bold flex items-center gap-2 hover:bg-white/5 transition"
-              title="导出为浏览器书签 HTML（Edge/Chrome/Firefox 可导入）"
-          >
-            <PhCode size="16" weight="bold"/>
-            导出 HTML
-          </button>
-
-          <button
-              @click="handleExport"
-              class="px-4 py-2 rounded-lg bg-[var(--accent-color)] text-white text-xs font-bold flex items-center gap-2"
-          >
-            <PhDownloadSimple size="16" weight="bold"/>
-            导出 JSON
-          </button>
-        </div>
-      </div>
-
-      <p class="text-[11px] opacity-60 leading-relaxed">
-        JSON 备份会包含分组、站点、组件、主题和同步配置结构，但不会导出 AI Key、WebDAV 密码和临时 Token。
-      </p>
-
-      <hr class="opacity-10"/>
-
-      <div class="flex justify-between items-center">
-        <h3 class="font-bold text-sm">导入数据</h3>
-        <button
-            @click="triggerImport"
-            class="px-4 py-2 rounded-lg border border-current/20 text-xs font-bold flex items-center gap-2 hover:bg-white/5 transition"
-        >
-          <PhFileArrowUp size="16" weight="bold"/>
-          导入 JSON
-          <input type="file" ref="fileInput" class="hidden" accept=".json,application/json" @change="handleImport"/>
+  <div class="pref-page">
+    <section class="pref-block">
+      <h3 class="pref-heading section-heading"><PhBookmarkSimple weight="duotone"/>浏览器书签</h3>
+      <div class="pref-actions">
+        <button v-if="browserSyncSupported" class="pref-button" :disabled="browserSyncBusy" @click="syncFromBrowser">
+          <PhArrowsClockwise/>从浏览器合并
         </button>
-      </div>
-    </div>
-
-    <div v-if="v6SyncConfirmationPending" class="p-5 rounded-2xl border border-[var(--glass-border)] bg-[var(--modal-input-bg)]">
-      <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 flex items-start justify-between gap-3">
-        <p class="text-[11px] leading-relaxed opacity-85">
-          WebDAV 自动同步已暂停。确认所有设备均已升级后才会写入新版同步文件；旧备份不会被覆盖。
-        </p>
-        <button
-            type="button"
-            class="shrink-0 px-3 py-2 rounded-lg border border-current/25 text-xs font-bold disabled:opacity-50"
-            :disabled="upgradeBusy"
-            @click="showV6SyncConfirm = true"
-        >确认设备已升级</button>
-      </div>
-    </div>
-
-    <!-- 导入 / 同步浏览器书签 -->
-    <div class="p-5 rounded-2xl border border-[var(--glass-border)] bg-[var(--modal-input-bg)] space-y-4">
-      <div class="flex items-center gap-3 mb-2">
-        <div class="p-2 rounded-lg bg-orange-500/10 text-orange-500">
-          <PhBookmarkSimple size="20" weight="duotone"/>
-        </div>
-        <div class="min-w-0">
-          <h3 class="font-bold text-sm">浏览器书签</h3>
-          <p class="text-[10px] opacity-60">{{ bookmarkImportModeLabel }}</p>
-        </div>
-      </div>
-
-      <p class="text-[11px] opacity-55 leading-relaxed">
-        {{ bookmarkSyncHint }}
-      </p>
-
-      <div class="flex flex-wrap gap-2">
-        <button
-            v-if="browserSyncSupported"
-            :disabled="browserSyncBusy"
-            @click="syncFromBrowser"
-            class="px-4 py-2 rounded-lg border border-current/20 text-xs font-bold hover:bg-orange-500 hover:text-white hover:border-transparent transition-all flex items-center gap-2 disabled:opacity-50"
-        >
-          <PhArrowsClockwise size="14" weight="bold"/>
-          从浏览器合并
+        <button class="pref-button" @click="triggerBookmarkImport"><PhFileArrowUp/>导入 HTML</button>
+        <button class="pref-button" @click="handleExportHtml" title="导出为浏览器书签 HTML"><PhCode/>导出 HTML</button>
+        <button v-if="browserSyncSupported" class="pref-button" :disabled="browserSyncBusy" @click="exportToBrowser">
+          <PhUploadSimple/>写入浏览器
         </button>
-        <button
-            @click="triggerBookmarkImport"
-            class="px-4 py-2 rounded-lg border border-current/20 text-xs font-bold hover:bg-orange-500 hover:text-white hover:border-transparent transition-all flex items-center gap-2"
-        >
-          <PhFileArrowUp size="14" weight="bold"/>
-          导入 HTML
-        </button>
-        <button
-            v-if="browserSyncSupported"
-            :disabled="browserSyncBusy"
-            @click="exportToBrowser"
-            class="px-4 py-2 rounded-lg border border-current/20 text-xs font-bold hover:bg-orange-500 hover:text-white hover:border-transparent transition-all flex items-center gap-2 disabled:opacity-50"
-        >
-          <PhUploadSimple size="14" weight="bold"/>
-          写入浏览器
-        </button>
-        <input type="file" ref="bookmarkInput" class="hidden" accept=".html" @change="handleBookmarkUpload"/>
+        <input type="file" ref="bookmarkInput" hidden accept=".html,.htm,text/html" @change="handleBookmarkUpload"/>
       </div>
-    </div>
+    </section>
 
-    <!-- ✅ 新增：危险区域（放在页面底部最合理） -->
-    <div class="p-5 rounded-2xl border border-red-500/25 bg-red-500/5 space-y-3">
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2 font-extrabold text-sm text-red-600">
-            <PhWarning size="18" weight="fill"/>
-            危险区域
-          </div>
-          <p class="text-[11px] opacity-70 leading-relaxed mt-1">
-            “恢复默认设置”将清空本地保存的所有数据（分组/站点/主题/同步配置/历史等），并刷新页面。<br/>
-            强烈建议先执行一次“导出 JSON”备份，避免数据丢失。
-          </p>
-        </div>
-
-        <button
-            @click="openReset"
-            class="shrink-0 px-4 py-2 rounded-lg text-xs font-extrabold text-red-600 border border-red-500/30 hover:bg-red-500/10 active:scale-95 transition flex items-center gap-2"
-        >
-          <PhTrash size="16" weight="bold"/>
-          恢复默认设置
-        </button>
+    <section class="pref-block">
+      <h3 class="pref-heading section-heading"><PhDatabase weight="duotone"/>配置备份</h3>
+      <p class="pref-note">账号与密码请到「隐私」单独导出。</p>
+      <div class="pref-actions">
+        <button class="pref-button primary" @click="handleExport"><PhDownloadSimple/>导出 JSON</button>
+        <button class="pref-button" @click="triggerImport"><PhFileArrowUp/>导入 JSON</button>
+        <input type="file" ref="fileInput" hidden accept=".json,application/json" @change="handleImport"/>
       </div>
-    </div>
+    </section>
 
-    <!-- 操作结果提示 -->
-    <div
-        v-if="opResult"
-        class="flex items-center justify-center gap-2 text-sm font-bold animate-fade-in py-2"
-        :class="opResult.success ? 'text-green-500' : 'text-red-500'"
-    >
-      <component :is="opResult.success ? PhCheck : PhWarning" size="18" weight="fill"/>
-      {{ opResult.msg }}
+    <section v-if="v6SyncConfirmationPending" class="pref-block">
+      <h3 class="pref-heading section-heading"><PhWarning weight="duotone"/>WebDAV 自动同步已暂停</h3>
+      <p class="pref-note">所有设备升级后可启用新版同步文件，旧备份会保留。</p>
+      <div class="pref-actions">
+        <button class="pref-button" :disabled="upgradeBusy" @click="showV6SyncConfirm = true">确认设备已升级</button>
+      </div>
+    </section>
+    <section class="pref-block">
+      <h3 class="pref-heading section-heading"><PhWarning weight="duotone"/>重置本机</h3>
+      <div class="pref-actions">
+        <button class="pref-button danger" @click="openReset"><PhTrash/>恢复默认设置</button>
+      </div>
+    </section>
+    <div v-if="opResult" role="status" class="flex items-center gap-2 text-sm" :style="{color: opResult.success ? 'var(--ink)' : 'var(--danger)'}">
+      <component :is="opResult.success ? PhCheck : PhWarning" size="18" weight="fill"/>{{ opResult.msg }}
     </div>
 
     <!-- 导入覆盖确认 -->
     <ConfirmDialog
         :show="showConfirm"
+        :confirmDisabled="importing"
         title="覆盖当前配置？"
-        :message="pendingImportMessages.length ? pendingImportMessages : ['导入操作将完全覆盖您当前的本地设置。', '我们会自动迁移旧版数据格式，但建议先备份当前配置。']"
+        :message="pendingImportMessages.length ? pendingImportMessages : ['导入后将覆盖当前本地配置。']"
         confirmText="确认覆盖"
         cancelText="取消"
         :danger="true"

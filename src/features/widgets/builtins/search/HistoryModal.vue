@@ -12,7 +12,7 @@ import {fetchWithRetry} from '../../../../shared/utils/network';
 import {useToast} from '../../../../shared/composables/useToast';
 import {useEscapeClose} from '../../../../shared/composables/useEscapeClose';
 
-const md = new MarkdownIt({html: true});
+const md = new MarkdownIt({html: false});
 
 const props = defineProps<{ show: boolean }>();
 const emit = defineEmits(['close']);
@@ -34,7 +34,7 @@ watch(() => props.show, (val) => {
     store.loadLogs(true);
     store.loadStats();
   }
-});
+}, {immediate: true});
 
 // 滚动加载
 const onScroll = (e: Event) => {
@@ -175,28 +175,28 @@ const getIcon = (type: string) => {
 
 <template>
   <Transition name="fade">
-    <div v-if="show" class="fixed inset-0 z-[100] flex items-center justify-center p-4 settings-mask"
+    <div v-if="show" class="fixed inset-0 z-[100] flex items-center justify-center p-4 settings-mask" data-modal="1"
          @click.self="emit('close')">
 
       <div
           class="relative w-full max-w-4xl h-[80vh] settings-shell rounded-2xl flex flex-col overflow-hidden transition-colors duration-300">
 
-        <div class="h-16 settings-header flex items-center justify-between px-6 shrink-0 z-20">
+        <div class="h-16 settings-header flex items-center justify-between px-2 sm:px-6 shrink-0 z-20">
           <div class="flex gap-1 p-1 rounded-lg border border-[var(--settings-border)] bg-[var(--settings-input-bg)]">
             <button v-for="tab in tabs" :key="tab.id"
                     @click="activeTab = tab.id as any"
-                    class="px-4 py-1.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all duration-300 relative overflow-hidden group"
+                    class="px-2 sm:px-4 py-1.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all duration-300 relative overflow-hidden group"
                     :class="activeTab === tab.id ? 'settings-text' : 'settings-muted hover:text-[var(--text-primary)]'">
 
               <div v-if="activeTab === tab.id"
                    class="absolute inset-0 bg-[var(--widget-surface-2)] shadow-sm rounded-md border border-[var(--settings-border-soft)]"></div>
 
-              <component :is="tab.icon" size="16" class="relative z-10"
+              <component :is="tab.icon" size="16" class="hidden sm:block relative z-10"
                          :class="activeTab === tab.id ? 'settings-accent' : ''"/>
               <span class="relative z-10">{{ tab.label }}</span>
             </button>
           </div>
-          <button @click="emit('close')"
+          <button @click="emit('close')" aria-label="关闭历史记录"
                   class="p-2 rounded-full transition settings-close">
             <PhX size="20"/>
           </button>

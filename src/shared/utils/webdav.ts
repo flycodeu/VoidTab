@@ -1,5 +1,13 @@
 // src/utils/webdav.ts
 import {fetchWithRetry} from './network';
+import {accountFile} from '../../core/privacy/accountBackup';
+
+// Keep ordinary configuration uploads away from the dedicated account file,
+// including paths written by older clients or restored settings.
+export function isAccountFilename(filename: string) {
+    const path = decodeURIComponent(filename.split(/[?#]/)[0]).replace(/\\/g, '/');
+    return path.split('/').pop()?.trim().toLowerCase() === accountFile;
+}
 
 export interface WebDavConfig {
     // 建议用户填：https://dav.jianguoyun.com/dav/
@@ -130,7 +138,7 @@ const explainError = (error: unknown) => {
  *   核心修复：Fetch 封装
  * 增加了 credentials: 'omit' 以解决插件端 401 弹窗死循环
  */
-const webdavFetch = async (config: WebDavConfig, url: string, init: RequestInit) => {
+export const webdavFetch = async (config: WebDavConfig, url: string, init: RequestInit, conditional = false) => {
     const method = (init.method || 'GET').toUpperCase();
     const headers = new Headers(init.headers || {});
     headers.set('Authorization', authHeader(config));
@@ -147,8 +155,8 @@ const webdavFetch = async (config: WebDavConfig, url: string, init: RequestInit)
         credentials: 'omit',
         mode: 'cors'
     }, {
-        timeoutMs: 15000,
-        retries: 2,
+        timeoutMs: conditional ? 9000 : 15000,
+        retries: conditional ? 0 : 2,
         retryDelayMs: 500,
         maxRetryDelayMs: 5000,
         metricName: `webdav.${method.toLowerCase()}`,
@@ -228,6 +236,7 @@ export const uploadToWebDavDetailed = async (
     filename: string = DEFAULT_BACKUP_FILENAME
 ): Promise<WebDavActionResult> => {
     try {
+        if (isAccountFilename(filename)) return {ok:false, message:'该文件名已用于加密账号，请更换配置文件名。'};
         const folderResult = await ensureWebDavFolderDetailed(config);
         if (!folderResult.ok && folderResult.status !== 409) return folderResult;
 

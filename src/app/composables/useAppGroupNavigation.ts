@@ -20,10 +20,7 @@ const findMainScrollEl = () => {
     return document.querySelector('[data-main-scroll="1"]') as HTMLElement | null;
 };
 
-const findGroupSection = (id: string) => {
-    const host = findMainScrollEl();
-    if (!host) return null;
-
+const findGroupSection = (host: HTMLElement, id: string) => {
     const sections = Array.from(host.querySelectorAll<HTMLElement>('[data-group-section="1"]'));
     return sections.find((section) => section.dataset.groupSectionId === id) || null;
 };
@@ -73,11 +70,14 @@ export function useAppGroupNavigation(options: AppGroupNavigationOptions) {
     const scrollToGroupSection = (id: string, behavior: ScrollBehavior = 'smooth') => {
         lockGroupScrollSync(behavior === 'auto' ? 360 : 760);
         requestAnimationFrame(() => {
-            const section = findGroupSection(id);
-            if (!section) return;
-
             const host = findMainScrollEl();
             if (!host) return;
+            if (id === options.getGroups()[0]?.id) {
+                host.scrollTo({top: 0, behavior});
+                return;
+            }
+            const section = findGroupSection(host, id);
+            if (!section) return;
 
             const hostRect = host.getBoundingClientRect();
             const sectionRect = section.getBoundingClientRect();

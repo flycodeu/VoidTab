@@ -23,24 +23,16 @@ function openDB(): Promise<IDBDatabase> {
 
 async function withStore<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await openDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, mode);
-        const store = tx.objectStore(STORE_NAME);
-
-        const req = fn(store);
-
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-
-        tx.oncomplete = () => db.close();
-        tx.onerror = () => {
-            try {
-                db.close();
-            } catch {
-            }
-            reject(tx.error);
-        };
-    });
+    try {
+        return await new Promise<T>((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, mode);
+            const req = fn(tx.objectStore(STORE_NAME));
+            tx.oncomplete = () => resolve(req.result);
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
 }
 
 export async function idbSetBlob(key: string, blob: Blob): Promise<void> {

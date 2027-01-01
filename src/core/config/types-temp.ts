@@ -37,6 +37,7 @@ export interface VoidTabTempConfig {
     holiday?: HolidayCache;
     github?: GithubCache;
     weather?: WeatherCache;
+    weatherCities?: Record<string, WeatherCache>;
     stock?: StockCache;
     ipInfo?: IpInfoCache;
 }

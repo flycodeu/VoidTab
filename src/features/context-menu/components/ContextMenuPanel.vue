@@ -1,729 +1,333 @@
 <script setup lang="ts">
-import {computed} from 'vue';
+import {computed, nextTick, onMounted, onUnmounted, ref} from 'vue';
 import {
-  PhPencilSimple,
-  PhTrash,
-  PhFolderNotch,
-  PhArrowRight,
-  PhCheck,
-  PhPlus,
-  PhAppWindow,
-  PhGear,
-  PhCode,
-  PhPalette,
-  PhDownloadSimple,
-  PhUploadSimple,
-  PhArrowCounterClockwise
+  PhArrowUp, PhArrowDown, PhImage, PhArrowSquareOut, PhAppWindow, PhArrowBendUpLeft, PhArrowLeft, PhCaretRight, PhCheck, PhCode, PhCopy, PhFolderNotch, PhFolderSimplePlus,
+  PhGear, PhLockKey, PhGridFour, PhPalette, PhPencilSimple, PhPlus, PhResize, PhStackPlus, PhTrash,
 } from '@phosphor-icons/vue';
+import {useEscapeClose} from '../../../shared/composables/useEscapeClose';
+import type {ContextMenuState} from '../../../stores/ui/useUiStore';
+import type {TileSize, Workspace} from '../../../core/tiles/contracts';
+import CardSizePicker from './CardSizePicker.vue';
+import type {SizeEditor} from './CardSizePicker.vue';
 
-type SizeValue = {w: number; h: number; label?: string};
-type SizeEditor = {
-  current: SizeValue;
-  default: SizeValue;
-  min: SizeValue;
-  max: SizeValue;
-  mobileFallback?: SizeValue;
-  allowed?: SizeValue[];
-};
-
+type Preset = 'clean' | 'soft' | 'vivid';
+type Page = 'main' | 'look' | 'size' | 'move';
 const props = defineProps<{
-  show: boolean;
-  styleObj: Record<string, any>;
-  menuType: 'site' | 'group' | 'blank' | 'widget' | string;
-  groups: any[];
-  currentGroupId: string;
-  currentGroupName: string;
+  menu: ContextMenuState;
+  editing?: boolean;
+  groups: Workspace[];
   sizeEditor?: SizeEditor | null;
-  activePreset?: 'clean' | 'soft' | 'vivid' | null;
-  showAppearance?: boolean;
-  showSizeEditor?: boolean;
-  showDesigner?: boolean;
-  showImportTile?: boolean;
-  showDevTools?: boolean;
+  activePreset?: Preset | 'custom' | null;
+  customSiteSize?: boolean;
+  showAppearance: boolean;
+  showDesigner: boolean;
+  showDevTools: boolean;
 }>();
 
-const appearanceVisible = computed(() => props.showAppearance !== false);
-const designerVisible = computed(() => props.showDesigner !== false);
-const importTileVisible = computed(() => props.showImportTile !== false);
-const devToolsVisible = computed(() => props.showDevTools !== false);
-
 const emit = defineEmits<{
+  (e: 'accountNote'): void;
   (e: 'toggleGlobalEdit'): void;
+  (e: 'newGroup'): void;
   (e: 'move', groupId: string): void;
   (e: 'delete'): void;
   (e: 'resize', w: number, h: number): void;
+  (e: 'resetSiteSize'): void;
   (e: 'addSite'): void;
+  (e: 'folder', mode: 'move' | 'create'): void;
+  (e: 'unfolder'): void;
   (e: 'addWidget'): void;
   (e: 'openDesigner'): void;
-  (e: 'importTile'): void;
-  (e: 'exportTile'): void;
-  (e: 'stylePreset', preset: 'clean' | 'soft' | 'vivid'): void;
-  (e: 'resetStyle'): void;
+  (e: 'stylePreset', preset: Preset | null): void;
   (e: 'configWidget'): void;
   (e: 'edit'): void;
-
-  (e: 'openSettings'): void;
+  (e: 'copyLink'): void;
+  (e: 'openSettings', tab?: string): void;
+  (e: 'shiftGroup', by: number): void;
+  (e: 'folderIntent', intent: 'manage'|'rename'|'dissolve'): void;
+  (e: 'folderPreview', preview?: '2x2'|'3x3'): void;
   (e: 'openDevTools'): void;
+  (e: 'close'): void;
 }>();
 
-const STYLE_PRESETS = [
-  {id: 'vivid', label: '微光', tone: '品牌环境光晕', accent: '#3b82f6', surface: '#3b82f6', radius: 18, elevation: 3},
-  {id: 'soft', label: '磨砂', tone: '通透毛玻璃', accent: '#06b6d4', surface: '#f8fafc', radius: 20, elevation: 1},
-  {id: 'clean', label: '黑晶', tone: '沉浸黑曜石', accent: '#6366f1', surface: '#0f172a', radius: 16, elevation: 0},
+const page = ref<Page>('main');
+const presets = [
+  {id: null, label: '跟随全局'},
+  {id: 'vivid', label: '微光'},
+  {id: 'soft', label: '磨砂'},
+  {id: 'clean', label: '黑晶'},
 ] as const;
-
-const sameSize = (left: SizeValue | undefined, right: SizeValue | undefined) =>
-    !!left && !!right && left.w === right.w && left.h === right.h;
-
-const uniqueSizes = (sizes: (SizeValue | undefined)[]) => {
-  const seen = new Set<string>();
-  const result: SizeValue[] = [];
-  for (const size of sizes) {
-    if (!size) continue;
-    const key = `${size.w}x${size.h}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(size);
-  }
-  return result;
-};
-
-// Only two quick presets are exposed (2×2 / 3×3); any other size is set via the
-// 宽/高 inputs below. Presets are clamped into each component's [min, max] bounds.
-const QUICK_SIZES: SizeValue[] = [
-  {w: 2, h: 2}, {w: 3, h: 3},
-];
-
-const sizeShortcutOptions = computed(() => {
+const site = computed(() => props.menu.type === 'site');
+const hasGroup = computed(() => props.groups.some(group => group.id === props.menu.groupId));
+const otherGroups = computed(() => props.groups.filter(group => group.id !== props.menu.groupId));
+const groupIndex = computed(() => props.groups.findIndex(g=>g.id===props.menu.groupId));
+const shortcuts = computed(() => {
   const editor = props.sizeEditor;
   if (!editor) return [];
-  if (editor.allowed?.length) return uniqueSizes(editor.allowed);
-  const clampToBounds = (size: SizeValue): SizeValue => ({
-    w: Math.max(editor.min.w, Math.min(editor.max.w, size.w)),
-    h: Math.max(editor.min.h, Math.min(editor.max.h, size.h)),
-  });
-  return uniqueSizes(QUICK_SIZES.map(clampToBounds));
+  const {min,max,allowed} = editor;
+  const common = [{w:1,h:1},{w:2,h:1},{w:1,h:2},{w:2,h:2},{w:3,h:3},{w:4,h:2}];
+  return (allowed?.length ? allowed : common).filter(s=>s.w>=min.w && s.h>=min.h && s.w<=max.w && s.h<=max.h).slice(0,6);
 });
+const appearance = computed(() => site.value ? '网站外观' : '卡片外观');
+const heading = computed(() => ({
+  look: appearance.value, size: '卡片尺寸', move: '移动到分组', main: '快捷操作',
+})[page.value]);
+function openLink() {
+  const url = props.menu.item?.url;
+  if (url && /^https?:\/\//i.test(url)) window.open(url,'_blank','noopener,noreferrer');
+}
+const panel = ref<HTMLElement>();
+const originalFocus = globalThis.document?.activeElement;
+const margin = 10;
 
-const getSizeOptionLabel = (size: SizeValue) => size.label || `${size.w}x${size.h}`;
-const isCurrentSize = (size: SizeValue) => sameSize(size, props.sizeEditor?.current);
+function place() {
+  const el = panel.value;
+  if (!el) return;
+  const {x, y} = props.menu;
+  const maxX = window.innerWidth - margin - el.offsetWidth;
+  const maxY = window.innerHeight - margin - el.offsetHeight;
+  el.style.left = Math.max(margin, Math.min(x, maxX)) + 'px';
+  const above = y - el.offsetHeight;
+  const top = y <= maxY ? y : above >= margin ? above : maxY;
+  el.style.top = Math.max(margin, top) + 'px';
+}
 
-const emitResizeWidth = (event: Event) => {
-  const editor = props.sizeEditor;
-  if (!editor) return;
-  const target = event.target as HTMLInputElement | null;
-  emit('resize', Number(target?.value), editor.current.h);
-};
+async function visit(destination: Page) {
+  const previous = page.value;
+  page.value = destination;
+  await nextTick();
+  if (!panel.value) return;
+  panel.value.scrollTop = 0;
+  place();
+  const selector = destination === 'main' ? `[data-page="${previous}"]` : 'button';
+  panel.value.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true});
+}
 
-const emitResizeHeight = (event: Event) => {
-  const editor = props.sizeEditor;
-  if (!editor) return;
-  const target = event.target as HTMLInputElement | null;
-  emit('resize', editor.current.w, Number(target?.value));
-};
+function dismiss() {
+  if (originalFocus instanceof HTMLElement) originalFocus.focus({preventScroll: true});
+  emit('close');
+}
+
+function onOutside(event: Event) {
+  if (event.target instanceof Node && !panel.value?.contains(event.target)) emit('close');
+}
+
+function onAction(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('button:not([data-page]):enabled')) {
+    emit('close');
+  }
+}
+
+function onKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || !panel.value) return;
+  const target = event.target as HTMLElement;
+  const buttons = [...panel.value.querySelectorAll<HTMLButtonElement>('button:enabled:not([tabindex="-1"])')];
+  const index = buttons.indexOf(target as HTMLButtonElement);
+  if (!buttons.length) return;
+  if (event.key === 'ArrowLeft' && page.value !== 'main') void visit('main');
+  else if (event.key === 'ArrowRight' && target.dataset.page) target.click();
+  else if (event.key === 'ArrowDown') buttons[(index + 1) % buttons.length].focus();
+  else if (event.key === 'ArrowUp') buttons[index > 0 ? index - 1 : buttons.length - 1].focus();
+  else if (event.key === 'Home') buttons[0].focus();
+  else if (event.key === 'End') buttons[buttons.length - 1].focus();
+  else return;
+  event.preventDefault();
+}
+
+useEscapeClose(() => props.menu.show, () => page.value === 'main' ? dismiss() : void visit('main'));
+
+let observer: ResizeObserver | undefined;
+onMounted(() => {
+  place();
+  panel.value?.focus({preventScroll: true});
+  if (panel.value) {
+    observer = new ResizeObserver(place);
+    observer.observe(panel.value);
+  }
+  window.addEventListener('resize', place);
+  document.addEventListener('pointerdown', onOutside, true);
+  document.addEventListener('focusin', onOutside, true);
+});
+onUnmounted(() => {
+  observer?.disconnect();
+  window.removeEventListener('resize', place);
+  document.removeEventListener('pointerdown', onOutside, true);
+  document.removeEventListener('focusin', onOutside, true);
+});
 </script>
 
 <template>
-  <Transition name="scale">
-    <div
-        v-if="show"
-        class="context-menu-panel-root fixed z-[99999] min-w-[258px] p-2 rounded-xl flex flex-col gap-1
-             origin-top-left select-none text-sm font-medium"
-        :style="styleObj"
-        @click.stop
-        @contextmenu.prevent
-    >
-      <!-- ============ blank ============ -->
-      <template v-if="menuType === 'blank'">
-        <button @click="emit('addSite')" class="menu-btn" type="button">
-          <PhPlus size="16" class="opacity-70"/>
-          添加图标
-        </button>
-
-        <button @click="emit('addWidget')" class="menu-btn" type="button">
-          <PhAppWindow size="16" class="opacity-70"/>
-          添加组件
-        </button>
-
-        <button v-if="designerVisible" @click="emit('openDesigner')" class="menu-btn" type="button">
-          <PhCode size="16" class="opacity-70"/>
-          设计组件
-        </button>
-
-        <button v-if="importTileVisible" @click="emit('importTile')" class="menu-btn" type="button">
-          <PhUploadSimple size="16" class="opacity-70"/>
-          导入卡片实例
-        </button>
-
-        <div class="divider"></div>
-
-        <button @click="emit('toggleGlobalEdit')" class="menu-btn" type="button">
-          <PhPencilSimple size="16" class="opacity-70"/>
-          整理桌面
-        </button>
-
-        <button @click="emit('openSettings')" class="menu-btn" type="button">
-          <PhGear size="16" class="opacity-70"/>
-          设置
-        </button>
-
-        <button v-if="devToolsVisible" @click="emit('openDevTools')" class="menu-btn" type="button">
-          <PhCode size="16" class="opacity-70"/>
-          开发者工具 (F12)
+  <div ref="panel" class="context-menu-panel-root" role="dialog" :aria-label="heading" tabindex="-1"
+       :class="{wide: page === 'size'}" data-wheel-lock="true"
+       @click.stop="onAction" @contextmenu.stop.prevent @keydown="onKey">
+    <template v-if="page !== 'main'">
+      <button type="button" data-page="main" class="back" :aria-label="'返回快捷操作，当前为' + heading" @click="visit('main')">
+        <PhArrowLeft/>{{ heading }}
+      </button>
+      <hr/>
+      <template v-if="page === 'look'">
+        <button v-for="preset in presets" :key="preset.id || 'default'" type="button"
+                :aria-pressed="activePreset === preset.id" @click="emit('stylePreset', preset.id)">
+          <i class="sample" :class="preset.id || 'default'"/>{{ preset.label }}
+          <PhCheck v-if="activePreset === preset.id" weight="bold" class="suffix"/>
         </button>
       </template>
-
-      <!-- ============ site ============ -->
-      <template v-else-if="menuType === 'site'">
-        <button @click="emit('edit')" class="menu-btn" type="button">
-          <PhPencilSimple size="16" class="opacity-70"/>
-          编辑图标
-        </button>
-
-        <button @click="emit('toggleGlobalEdit')" class="menu-btn" type="button">
-          <PhPencilSimple size="16" class="opacity-70"/>
-          整理桌面
-        </button>
-
-        <div class="divider"></div>
-
-        <div v-if="appearanceVisible" class="style-panel">
-          <div class="style-title flex items-center justify-between">
-            <span class="flex items-center gap-1.5">
-              <PhPalette size="13" aria-hidden="true"/>
-              实例外观
-            </span>
-            <button
-                v-if="activePreset"
-                @click="emit('resetStyle')"
-                class="flex items-center gap-1 text-[10px] font-normal text-blue-500 hover:text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                title="恢复默认"
-                type="button"
-            >
-              <PhArrowCounterClockwise size="11"/>
-              <span>恢复默认</span>
-            </button>
-          </div>
-          <div class="style-capsule-bar">
-            <button
-                @click="emit('resetStyle')"
-                class="style-capsule-btn"
-                :class="{ active: !activePreset }"
-                title="默认外观"
-                type="button"
-            >
-              <span>默认</span>
-            </button>
-            <button
-                v-for="preset in STYLE_PRESETS"
-                :key="preset.id"
-                @click="emit('stylePreset', preset.id)"
-                class="style-capsule-btn"
-                :class="{ active: activePreset === preset.id }"
-                :title="`${preset.label} (${preset.tone})`"
-                type="button"
-            >
-              <span class="capsule-dot" :style="{ background: preset.accent }"></span>
-              <span>{{ preset.label }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="showSizeEditor !== false && sizeEditor" class="size-panel">
-          <div class="size-title">布局尺寸</div>
-          <div class="size-option-grid">
-            <button
-                v-for="option in sizeShortcutOptions"
-                :key="`${option.w}x${option.h}`"
-                @click="emit('resize', option.w, option.h)"
-                class="size-option-btn"
-                :class="{ active: isCurrentSize(option) }"
-                :title="`${option.w}x${option.h}`"
-                :aria-pressed="isCurrentSize(option)"
-                type="button"
-            >
-              <span
-                  class="size-swatch"
-                  :style="{ width: Math.min(34, 8 + option.w * 5) + 'px', height: Math.min(22, 8 + option.h * 5) + 'px' }"
-                  aria-hidden="true"
-              ></span>
-              <span>{{ getSizeOptionLabel(option) }}</span>
-            </button>
-          </div>
-          <div v-if="!sizeEditor.allowed?.length" class="size-input-row">
-            <label>
-              <span>宽</span>
-              <input
-                  :value="sizeEditor.current.w"
-                  :min="sizeEditor.min.w"
-                  :max="sizeEditor.max.w"
-                  inputmode="numeric"
-                  type="number"
-                  @change="emitResizeWidth"
-              />
-            </label>
-            <label>
-              <span>高</span>
-              <input
-                  :value="sizeEditor.current.h"
-                  :min="sizeEditor.min.h"
-                  :max="sizeEditor.max.h"
-                  inputmode="numeric"
-                  type="number"
-                  @change="emitResizeHeight"
-              />
-            </label>
-          </div>
-        </div>
-
-        <button @click="emit('exportTile')" class="menu-btn" type="button">
-          <PhDownloadSimple size="16" class="opacity-70"/>
-          导出卡片实例
-        </button>
-
-        <div class="divider"></div>
-
-        <div
-            class="px-3 py-1.5 text-[10px] uppercase tracking-wider opacity-50 font-bold flex justify-between items-center">
-          <span>移动到...</span>
-          <span
-              v-if="currentGroupName"
-              class="text-[9px] bg-black/5 dark:bg-white/10 px-1.5 py-0.5 rounded"
-          >
-            当前: {{ currentGroupName }}
-          </span>
-        </div>
-
-        <div class="max-h-[150px] overflow-y-auto custom-scrollbar flex flex-col gap-0.5">
-          <div
-              v-for="group in groups"
-              :key="group.id"
-              @click="emit('move', group.id)"
-              class="group px-3 py-2 rounded-md flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
-              :class="[
-              group.id === currentGroupId
-                ? 'opacity-50 cursor-default'
-                : 'hover:bg-[var(--accent-color)] hover:text-white'
-            ]"
-          >
-            <div class="flex items-center gap-2">
-              <PhFolderNotch size="14" :weight="group.id === currentGroupId ? 'fill' : 'regular'"/>
-              <span class="truncate max-w-[90px]">{{ group.title }}</span>
-            </div>
-            <PhCheck v-if="group.id === currentGroupId" size="12" weight="bold"/>
-            <PhArrowRight
-                v-else
-                size="12"
-                weight="bold"
-                class="opacity-0 group-hover:opacity-100 transition-opacity"
-            />
-          </div>
-        </div>
-
-        <div class="divider"></div>
-
-        <!-- ✅ group 放这里，不放 @apply -->
-        <button @click="emit('delete')" class="danger-btn group" type="button">
-          <PhTrash size="16" class="group-hover:scale-110 transition-transform"/>
-          删除
-        </button>
-
-        <div class="divider"></div>
-
-        <button @click="emit('openSettings')" class="menu-btn" type="button">
-          <PhGear size="16" class="opacity-70"/>
-          设置
-        </button>
-
-        <button v-if="devToolsVisible" @click="emit('openDevTools')" class="menu-btn" type="button">
-          <PhCode size="16" class="opacity-70"/>
-          开发者工具 (F12)
+      <CardSizePicker v-else-if="page === 'size' && sizeEditor" :editor="sizeEditor"
+                      @pick="(value: TileSize) => emit('resize', value.w, value.h)"/>
+      <template v-else-if="page === 'move'">
+        <button v-for="group in otherGroups" :key="group.id" type="button" :title="group.title" @click="emit('move', group.id)">
+          <PhFolderNotch/><span class="truncate">{{ group.title }}</span>
         </button>
       </template>
+    </template>
 
-      <!-- ============ widget ============ -->
-      <template v-else-if="menuType === 'widget'">
-        <button @click="emit('toggleGlobalEdit')" class="menu-btn" type="button">
-          <PhPencilSimple size="16" class="opacity-70"/>
-          整理桌面
+    <template v-else-if="menu.type === 'blank'">
+      <template v-if="hasGroup">
+        <button type="button" @click="emit('addSite')"><PhPlus/>添加网站</button>
+        <button type="button" @click="emit('addWidget')"><PhAppWindow/>添加卡片</button>
+        <button type="button" @click="emit('folder', 'create')"><PhFolderSimplePlus/>新建文件夹</button>
+      </template>
+      <button type="button" @click="emit('newGroup')"><PhStackPlus/>新建分组</button>
+      <hr/>
+      <button v-if="hasGroup" type="button" @click="emit('toggleGlobalEdit')">
+        <PhCheck v-if="editing"/><PhGridFour v-else/>{{ editing ? '完成整理' : '整理当前分组' }}
+      </button>
+      <button type="button" @click="emit('openSettings','theme')"><PhImage/>更换壁纸</button>
+      <button type="button" @click="emit('openSettings')"><PhGear/>主页设置</button>
+      <hr v-if="showDesigner || showDevTools"/>
+      <button v-if="showDesigner" type="button" @click="emit('openDesigner')"><PhCode/>设计组件</button>
+      <button v-if="showDevTools" type="button" @click="emit('openDevTools')"><PhCode/>开发者工具<small>F12</small></button>
+    </template>
+
+    <template v-else-if="menu.type === 'folder'">
+      <div v-if="shortcuts.length" class="preview-label">桌面尺寸</div>
+      <div v-if="sizeEditor && shortcuts.length" class="sizes" role="group" aria-label="快捷尺寸">
+        <button type="button" v-for="s in shortcuts" :key="s.w+'x'+s.h"
+                :aria-pressed="sizeEditor.current.w===s.w && sizeEditor.current.h===s.h"
+                @click="emit('resize',s.w,s.h)">
+          <i aria-hidden="true" :style="{width:8+s.w*4+'px',height:6+s.h*5+'px'}"/>{{s.w}}×{{s.h}}
         </button>
+      </div>
+      <hr v-if="sizeEditor && shortcuts.length"/>
+      <button type="button" @click="emit('folderIntent','rename')"><PhPencilSimple/>重命名</button>
+      <button type="button" @click="emit('addSite')"><PhPlus/>添加网站</button>
+      <button type="button" @click="emit('folderIntent','manage')"><PhFolderNotch/>管理网站</button>
+      <hr/>
+      <div class="preview-label">内部预览</div>
+      <div class="sizes" role="group" aria-label="文件夹预览">
+        <button v-for="choice in ([undefined,'2x2','3x3'] as const)" :key="choice || 'auto'" type="button"
+          :aria-pressed="menu.item.preview===choice" @click="emit('folderPreview',choice)">{{choice?.replace('x','×') || '跟随全局'}}</button>
+      </div>
+      <hr/>
+      <button class="danger" type="button" @click="emit('folderIntent','dissolve')"><PhArrowBendUpLeft/>解散文件夹</button>
+    </template>
 
-        <div class="divider"></div>
+    <template v-else-if="menu.type === 'group'">
+      <button v-if="groupIndex > 0" type="button" @click="emit('shiftGroup',-1)"><PhArrowUp/>向前移动</button>
+      <button v-if="groupIndex >= 0 && groupIndex < groups.length-1" type="button" @click="emit('shiftGroup',1)"><PhArrowDown/>向后移动</button>
+      <button type="button" @click="emit('edit')"><PhPencilSimple/>编辑分组</button>
+      <button type="button" @click="emit('toggleGlobalEdit')">
+        <PhCheck v-if="editing"/><PhGridFour v-else/>{{ editing ? '完成整理' : '整理当前分组' }}
+      </button>
+      <hr/>
+      <button type="button" class="danger" @click="emit('delete')"><PhTrash/>删除分组</button>
+    </template>
 
-        <div v-if="appearanceVisible" class="style-panel">
-          <div class="style-title flex items-center justify-between">
-            <span class="flex items-center gap-1.5">
-              <PhPalette size="13" aria-hidden="true"/>
-              实例外观
-            </span>
-            <button
-                v-if="activePreset"
-                @click="emit('resetStyle')"
-                class="flex items-center gap-1 text-[10px] font-normal text-blue-500 hover:text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                title="恢复默认"
-                type="button"
-            >
-              <PhArrowCounterClockwise size="11"/>
-              <span>恢复默认</span>
-            </button>
-          </div>
-          <div class="style-capsule-bar">
-            <button
-                @click="emit('resetStyle')"
-                class="style-capsule-btn"
-                :class="{ active: !activePreset }"
-                title="默认外观"
-                type="button"
-            >
-              <span>默认</span>
-            </button>
-            <button
-                v-for="preset in STYLE_PRESETS"
-                :key="preset.id"
-                @click="emit('stylePreset', preset.id)"
-                class="style-capsule-btn"
-                :class="{ active: activePreset === preset.id }"
-                :title="`${preset.label} (${preset.tone})`"
-                type="button"
-            >
-              <span class="capsule-dot" :style="{ background: preset.accent }"></span>
-              <span>{{ preset.label }}</span>
-            </button>
-          </div>
-        </div>
-
-        <button @click="emit('exportTile')" class="menu-btn" type="button">
-          <PhDownloadSimple size="16" class="opacity-70"/>
-          导出卡片实例
+    <template v-else>
+      <div v-if="sizeEditor && shortcuts.length" class="sizes" role="group" aria-label="快捷尺寸">
+        <button type="button" v-for="s in shortcuts" :key="s.w+'x'+s.h"
+                :aria-pressed="sizeEditor.current.w===s.w && sizeEditor.current.h===s.h"
+                @click="emit('resize',s.w,s.h)">
+          <i aria-hidden="true" :style="{width:8+s.w*4+'px',height:6+s.h*5+'px'}"/>{{s.w}}×{{s.h}}
         </button>
-
-        <div v-if="showSizeEditor !== false && sizeEditor" class="size-panel">
-          <div class="size-title">布局尺寸</div>
-          <div class="size-option-grid">
-            <button
-                v-for="option in sizeShortcutOptions"
-                :key="`${option.w}x${option.h}`"
-                @click="emit('resize', option.w, option.h)"
-                class="size-option-btn"
-                :class="{ active: isCurrentSize(option) }"
-                :title="`${option.w}x${option.h}`"
-                :aria-pressed="isCurrentSize(option)"
-                type="button"
-            >
-              <span
-                  class="size-swatch"
-                  :style="{ width: Math.min(34, 8 + option.w * 5) + 'px', height: Math.min(22, 8 + option.h * 5) + 'px' }"
-                  aria-hidden="true"
-              ></span>
-              <span>{{ getSizeOptionLabel(option) }}</span>
-            </button>
-          </div>
-          <div v-if="!sizeEditor.allowed?.length" class="size-input-row">
-            <label>
-              <span>宽</span>
-              <input
-                  :value="sizeEditor.current.w"
-                  :min="sizeEditor.min.w"
-                  :max="sizeEditor.max.w"
-                  inputmode="numeric"
-                  type="number"
-                  @change="emitResizeWidth"
-              />
-            </label>
-            <label>
-              <span>高</span>
-              <input
-                  :value="sizeEditor.current.h"
-                  :min="sizeEditor.min.h"
-                  :max="sizeEditor.max.h"
-                  inputmode="numeric"
-                  type="number"
-                  @change="emitResizeHeight"
-              />
-            </label>
-          </div>
-        </div>
-
-        <div class="divider"></div>
-
-        <button @click="emit('delete')" class="danger-btn group" type="button">
-          <PhTrash size="16" class="group-hover:scale-110 transition-transform"/>
-          删除
+      </div>
+      <button v-if="customSiteSize && sizeEditor" type="button" @click="emit('resetSiteSize')">
+        <PhArrowBendUpLeft/>恢复全局尺寸<small>{{sizeEditor.standard.w}} × {{sizeEditor.standard.h}}</small>
+      </button>
+      <hr v-if="sizeEditor && shortcuts.length"/>
+      <template v-if="site">
+        <button v-if="/^https?:/.test(menu.item?.url)" type="button" @click="openLink"><PhArrowSquareOut/>新标签页打开</button>
+        <button type="button" @click="emit('edit')"><PhPencilSimple/>编辑网站</button>
+        <button type="button" @click="emit('folder', 'move')"><PhFolderNotch/>移动到</button>
+        <button v-if="menu.item?.folderId" type="button" @click="emit('unfolder')"><PhArrowBendUpLeft/>移出文件夹</button>
+        <button v-if="menu.item?.url" type="button" @click="emit('copyLink')"><PhCopy/>复制链接</button>
+      </template>
+      <template v-else>
+        <button type="button" @click="emit('configWidget')"><PhGear/>{{menu.item?.tileType?.startsWith('external:')?'管理卡片':'卡片设置'}}</button>
+        <button v-if="otherGroups.length" type="button" data-page="move" @click="visit('move')">
+          <PhFolderNotch/>移动到分组<PhCaretRight class="suffix"/>
         </button>
-
-        <div class="divider"></div>
-
-        <button @click="emit('openSettings')" class="menu-btn" type="button">
-          <PhGear size="16" class="opacity-70"/>
-          设置
-        </button>
-
-        <button v-if="devToolsVisible" @click="emit('openDevTools')" class="menu-btn" type="button">
-          <PhCode size="16" class="opacity-70"/>
-          开发者工具 (F12)
+        <button v-if="sizeEditor" type="button" data-page="size" @click="visit('size')">
+          <PhResize/>卡片尺寸<small>{{sizeEditor.current.w}} × {{sizeEditor.current.h}}</small><PhCaretRight class="suffix"/>
         </button>
       </template>
-
-      <!-- ============ group ============ -->
-      <template v-else-if="menuType === 'group'">
-        <button @click="emit('edit')" class="menu-btn" type="button">
-          <PhPencilSimple size="16" class="opacity-70"/>
-          编辑分组
-        </button>
-
-        <button @click="emit('toggleGlobalEdit')" class="menu-btn" type="button">
-          <PhPencilSimple size="16" class="opacity-70"/>
-          整理桌面
-        </button>
-        <div class="divider"></div>
-
-        <button @click="emit('delete')" class="danger-btn group" type="button">
-          <PhTrash size="16" class="group-hover:scale-110 transition-transform"/>
-          删除分组
-        </button>
-
-        <div class="divider"></div>
-
-        <button @click="emit('openSettings')" class="menu-btn" type="button">
-          <PhGear size="16" class="opacity-70"/>
-          设置
-        </button>
-
-        <button v-if="devToolsVisible" @click="emit('openDevTools')" class="menu-btn" type="button">
-          <PhCode size="16" class="opacity-70"/>
-          开发者工具 (F12)
-        </button>
-      </template>
-    </div>
-  </Transition>
+      <button type="button" @click="emit('accountNote')"><PhLockKey/>账号与密码</button>
+      <button v-if="showAppearance" type="button" data-page="look" @click="visit('look')">
+        <PhPalette/>{{ appearance }}<PhCaretRight class="suffix"/>
+      </button>
+      <hr/>
+      <button type="button" class="danger" @click="emit('delete')"><PhTrash/>{{site ? '删除网站' : '删除卡片'}}</button>
+    </template>
+  </div>
 </template>
 
 <style scoped>
-.scale-enter-active,
-.scale-leave-active {
-  transition: opacity 0.1s ease, transform 0.1s ease;
-}
-
-.scale-enter-from,
-.scale-leave-to {
-  opacity: 0;
-  transform: scale(0.95);
-}
-
-.custom-scrollbar {
+.preview-label{font-size:12px;opacity:.7;padding:2px 10px 5px}
+.context-menu-panel-root {
+  position: fixed;
+  z-index: 99999;
+  top: 0;
+  left: 0;
+  width: min(250px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
   overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--settings-border);
+  background: color-mix(in srgb, var(--settings-panel) 96%, transparent);
+  backdrop-filter: blur(24px);
+  color: var(--text-primary);
+  border-radius: 14px;
+  box-shadow: 0 12px 42px #06122b25, 0 2px 7px #06122b12;
+  font-size: 13px;
+  line-height: 1.45;
+  user-select: none;
+  scrollbar-width: thin;
+  outline: none;
 }
-
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.4);
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.6);
-}
-
-:global(.dark) .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.3);
-}
-
-:global(.dark) .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.5);
-}
-
-/* ✅ 这里只用 @apply 支持的 utility */
-.menu-btn {
-  @apply flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all
-  hover:bg-black/5 dark:hover:bg-white/10 text-left w-full;
-}
-
-.menu-btn.compact {
-  @apply py-2 text-xs;
-}
-
-/* ✅ 不要在 @apply 里写 group */
-.danger-btn {
-  @apply flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all
-  hover:bg-red-500/10 text-red-500 text-left w-full;
-}
-
-.divider {
-  @apply border-t border-black/5 dark:border-white/10 my-1;
-}
-
-.style-panel {
-  padding: 9px;
-  border-radius: 12px;
-  border: 1px solid rgba(127, 127, 127, 0.14);
-  background:
-      linear-gradient(180deg, rgba(var(--accent-color-rgb), 0.08), transparent),
-      rgba(var(--overlay-rgb), 0.06);
-  display: grid;
-  gap: 8px;
-}
-
-.style-title {
-  @apply flex items-center gap-1.5 text-[10px] opacity-60 font-bold tracking-wider;
-}
-
-.style-panel {
+.wide { width: min(224px, calc(100vw - 20px)); }
+button {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.03);
-}
-
-:global(.dark) .style-panel {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.style-title {
-  font-size: 11px;
-  font-weight: 700;
-  opacity: 0.6;
-}
-
-.style-capsule-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: rgba(0, 0, 0, 0.05);
-  padding: 3px;
-  border-radius: 8px;
-}
-
-:global(.dark) .style-capsule-bar {
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.style-capsule-btn {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 5px 0;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: currentColor;
-  opacity: 0.7;
-  transition: all 140ms ease;
-  border: 1px solid transparent;
-}
-
-.style-capsule-btn:hover {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.75);
-}
-
-:global(.dark) .style-capsule-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.style-capsule-btn.active {
-  opacity: 1;
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.08);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-}
-
-:global(.dark) .style-capsule-btn.active {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.15);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
-}
-
-.capsule-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-.size-panel {
-  @apply px-2 py-2 rounded-lg bg-black/5 dark:bg-white/5 flex flex-col gap-2;
-}
-
-.size-title {
-  @apply text-[10px] opacity-50 font-bold;
-}
-
-.size-option-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.size-option-btn {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 5px 6px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: rgba(0, 0, 0, 0.05);
-  color: currentColor;
-  font-size: 11px;
-  font-weight: 700;
-  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
-}
-
-:global(.dark) .size-option-btn {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.size-option-btn:hover,
-.size-option-btn.active {
-  border-color: var(--accent-color);
-  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
-}
-
-.size-swatch {
-  display: inline-block;
-  border-radius: 3px;
-  background: currentColor;
-  opacity: 0.72;
-}
-
-.size-input-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.size-input-row label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 11px;
-  font-weight: 700;
-  opacity: 0.78;
-}
-
-.size-input-row input {
+  gap: 10px;
   width: 100%;
-  min-width: 0;
-  height: 28px;
-  border-radius: 7px;
-  border: 1px solid rgba(127, 127, 127, 0.22);
-  background: rgba(255, 255, 255, 0.68);
-  color: inherit;
-  padding: 0 6px;
-  text-align: center;
+  min-height: 35px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s;
 }
-
-:global(.dark) .size-input-row input {
-  background: rgba(0, 0, 0, 0.22);
+button:hover, button:focus-visible { background: color-mix(in srgb, currentColor 7%, transparent); }
+button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+button > svg { width: 16px; height: 16px; opacity: .85; flex: none; }
+hr { border: 0; border-top: 1px solid var(--settings-border); margin: 5px 7px; }
+small { margin-left: auto; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+button .suffix { margin-left: auto; width: 13px; opacity: .65; }
+small + .suffix { margin-left: 0; }
+.sizes {display:flex;align-items:stretch;gap:2px}
+.sizes button {flex:1;flex-direction:column;justify-content:flex-end;font-size:11px;font-variant-numeric:tabular-nums;padding:7px 1px;gap:5px;min-height:30px;white-space:nowrap}
+.sizes i {display:block;border:1.5px solid currentColor;box-shadow:inset 0 0 0 2px var(--settings-panel);background:color-mix(in srgb,currentColor 18%,transparent);border-radius:4px}
+.back { font-weight: 650; }
+.danger { color: color-mix(in srgb, #f04455 83%, var(--text-primary)); }
+.danger:hover, .danger:focus-visible { background: #f0445515; }
+button[aria-pressed=true] { color: color-mix(in srgb, var(--accent-color) 65%, var(--text-primary)); background: rgba(var(--accent-color-rgb),.12); }
+.sample { width: 17px; height: 17px; border-radius: 6px; box-shadow: inset 0 0 0 1px #8896ab55; }
+.default { background: linear-gradient(120deg,#e9eef6 50%,#637996 50%); }
+.vivid { background: linear-gradient(140deg,#7ee3fa,#447bff 65%,#8565df); }
+.soft { background: linear-gradient(140deg,#fff,#c3ecf8 70%,#80bcdf); }
+.clean { background: linear-gradient(140deg,#535779,#0f172a 70%); }
+@media (pointer: coarse) {
+  .context-menu-panel-root { font-size: 14px; }
+  button { min-height: 42px; }
 }
 </style>

@@ -10,8 +10,6 @@ export function useSidebarDragHandlers(options: {
     dragState: DragState;
     getActiveGroupId: () => string;
     setActiveGroupId: (id: string) => void;
-    moveSite: (from: string, to: string, siteId: string) => void;
-    endDrag: () => void;
     hoverDelay?: number; // 默认 600
 }) {
     let hoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -43,24 +41,10 @@ export function useSidebarDragHandlers(options: {
         clearTimer();
     };
 
-    // 拖拽释放（drop）事件
+    // MainGrid commits the move in Sortable's end callback for all navigation positions.
     const handleDrop = (targetGroupId: string) => {
         clearTimer();
-
-        const ds = options.dragState;
-        if (!ds?.isDragging || !ds.item?.id) return;
-
-        const from = ds.fromGroupId;
-        const siteId = ds.item.id;
-
-        // 如果拖拽源和目标组是同一个组，则不执行 move 操作
-        if (from && from !== targetGroupId) {
-            options.moveSite(from, targetGroupId, siteId);
-        }
-
-        // 更新活动组，并结束拖拽
-        options.setActiveGroupId(targetGroupId);
-        options.endDrag();
+        if (options.dragState.isDragging) options.setActiveGroupId(targetGroupId);
     };
 
     // 组件卸载时清除定时器

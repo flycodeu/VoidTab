@@ -1,4 +1,6 @@
 ﻿<script setup lang="ts">
+import {siteInitials} from '../../../../shared/utils/brandIcons';
+import {isPlaceholderIcon} from '../../../../shared/utils/iconPlaceholder';
 import {computed, onUnmounted, ref, watch} from 'vue';
 import type {SiteItem} from '../../../../core/config/types.ts';
 import {useConfigStore} from '../../../../stores/useConfigStore';
@@ -122,12 +124,9 @@ const rememberObjectUrl = (url: string) => {
 };
 
 const getFallbackText = (item: any): string => {
-  const text = String(item?.iconValue || '').trim();
-  if (text) return text.substring(0, 4);
-  const title = String(item?.title || item?.url || '?').trim();
-  if (!title) return '?';
-  if (/[\u4e00-\u9fa5]/.test(title)) return title.substring(0, 2);
-  return title.replace(/[^a-zA-Z0-9]/g, '').substring(0, 4).toUpperCase() || title.substring(0, 2).toUpperCase();
+  const text = String(item.iconValue || '').trim();
+  if (item.iconType === 'text' && text) return text.substring(0, 4);
+  return siteInitials(item.title, item.url);
 };
 
 const defaultFallbackText = computed(() => defaultSite.value ? getFallbackText(defaultSite.value) : '?');
@@ -273,6 +272,7 @@ onUnmounted(() => {
           v-if="iconUrl && !mainIconLoadFailed"
           :src="iconUrl"
           class="w-full h-full object-cover"
+          @load="defaultSite.iconType === 'auto' && isPlaceholderIcon($event.target as HTMLImageElement) && (mainIconLoadFailed = true)"
           @error="handleMainIconError"
         />
         <span v-else class="font-bold uppercase tracking-wider flex items-center justify-center h-full w-full">
@@ -320,6 +320,7 @@ onUnmounted(() => {
             v-if="icon.type === 'img' && !folderImgErrorMap[idx]"
             :src="icon.val"
             class="w-full h-full object-cover"
+            @load="activeGroup?.items[idx]?.iconType === 'auto' && isPlaceholderIcon($event.target as HTMLImageElement) && handleFolderIconError(idx)"
             @error="handleFolderIconError(idx)"
           />
           <span v-else class="text-[10px] font-bold scale-90 opacity-80">{{ icon.fallback }}</span>

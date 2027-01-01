@@ -11,7 +11,7 @@ type BoundaryGroupWheelOptions<TGroup extends WheelGroup> = {
     cooldownMs?: number;
 };
 
-const DEFAULT_THRESHOLD = 80;
+const DEFAULT_THRESHOLD = 48;
 const DEFAULT_COOLDOWN_MS = 360;
 const RESET_WINDOW_MS = 180;
 
@@ -23,6 +23,8 @@ function isTypingTarget(target: EventTarget | null) {
     const el = target as HTMLElement | null;
     if (!el) return false;
     const tag = el.tagName?.toLowerCase();
+    if (el instanceof HTMLInputElement && el.hasAttribute('data-home-search') &&
+        !el.value.trim() && el.getAttribute('aria-expanded') !== 'true') return false;
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
     return !!(el as any).isContentEditable;
 }
@@ -57,13 +59,6 @@ function findScrollableAncestor(start: HTMLElement | null, boundaryHost: HTMLEle
     return null;
 }
 
-function isPointerInsideSidebarList(e: WheelEvent) {
-    const el = document.querySelector('[data-sidebar-list="1"]') as HTMLElement | null;
-    if (!el) return false;
-    const rect = el.getBoundingClientRect();
-    return e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-}
-
 function getNextGroupId<TGroup extends WheelGroup>(groups: TGroup[], activeId: string, dir: 1 | -1) {
     if (groups.length <= 1) return '';
     const idx = groups.findIndex((group) => group.id === activeId);
@@ -77,7 +72,7 @@ export function useBoundaryGroupWheel<TGroup extends WheelGroup>(options: Bounda
     const cooldownMs = Math.max(120, Number(options.cooldownMs ?? DEFAULT_COOLDOWN_MS));
     let wheelAcc = 0;
     let lastWheelTs = 0;
-    let wheelLocked = false;
+    let lockedUntil = 0;
     let wheelHandler: ((e: WheelEvent) => void) | null = null;
 
     const switchGroup = (dir: 1 | -1) => {
@@ -86,33 +81,37 @@ export function useBoundaryGroupWheel<TGroup extends WheelGroup>(options: Bounda
     };
 
     const onWheelCapture = (e: WheelEvent) => {
-        if (!e.cancelable) return;
+        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || !e.deltaY) return;
         const deltaY = normalizeWheelDelta(e, e.deltaY);
         const deltaX = normalizeWheelDelta(e, e.deltaX);
         if (Math.abs(deltaY) < Math.abs(deltaX)) return;
-        if (options.isDisabled?.()) return;
+        if (options.isDisabled?.() || options.getGroups().length < 2) return;
         if (isTypingTarget(e.target)) return;
 
         const pointerEl = getPointerElementFromWheel(e);
         if (!pointerEl) return;
         if (pointerEl.closest('[data-modal="1"], [data-wheel-lock="true"]')) return;
-        if (isPointerInsideSidebarList(e)) return;
 
         const boundaryHost = pointerEl.closest('[data-wheel-boundary-switch="true"]') as HTMLElement | null;
         if (!boundaryHost) return;
 
-        const scrollable = findScrollableAncestor(pointerEl, boundaryHost);
-        if (scrollable && canScrollInDirection(scrollable, deltaY)) return;
+        // The group strip is a direct navigation control, even when the desktop is tall.
+        const onGroupStrip = !!pointerEl.closest('[data-group-strip]');
+        const scrollable = onGroupStrip ? null : findScrollableAncestor(pointerEl, boundaryHost);
+        if (scrollable && canScrollInDirection(scrollable, deltaY)) {
+            wheelAcc = 0;
+            return;
+        }
 
         // Nested scroll containers keep ownership at their own boundaries. The main
         // boundary host is the only exhausted scroll area that can turn into group nav.
         if (scrollable && scrollable !== boundaryHost) return;
 
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
 
-        if (wheelLocked) return;
         const now = performance.now();
-        if (now - lastWheelTs > RESET_WINDOW_MS) wheelAcc = 0;
+        if (now < lockedUntil) return;
+        if (now - lastWheelTs > RESET_WINDOW_MS || wheelAcc * deltaY < 0) wheelAcc = 0;
         lastWheelTs = now;
         wheelAcc += deltaY;
 
@@ -120,11 +119,8 @@ export function useBoundaryGroupWheel<TGroup extends WheelGroup>(options: Bounda
 
         const dir = wheelAcc > 0 ? 1 : -1;
         wheelAcc = 0;
-        wheelLocked = true;
+        lockedUntil = now + cooldownMs;
         switchGroup(dir);
-        window.setTimeout(() => {
-            wheelLocked = false;
-        }, cooldownMs);
     };
 
     const mount = () => {
@@ -138,7 +134,7 @@ export function useBoundaryGroupWheel<TGroup extends WheelGroup>(options: Bounda
         window.removeEventListener('wheel', wheelHandler, true);
         wheelHandler = null;
         wheelAcc = 0;
-        wheelLocked = false;
+        lockedUntil = 0;
     };
 
     return {

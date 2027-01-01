@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {inject, onBeforeUnmount, onMounted, ref, computed, CSSProperties, watch} from "vue";
+import {inject, onBeforeUnmount, onMounted, ref, shallowRef, computed, CSSProperties, watch, watchEffect} from "vue";
 import {VueDraggable} from "vue-draggable-plus";
 import {useDebounceFn} from "@vueuse/core";
 
@@ -9,10 +9,15 @@ import {useUiStore} from "../../../stores/ui/useUiStore.ts";
 import {useStateStore} from "../../../stores/useStateStore.ts";
 
 // Components
+import {touchWorkspace} from "../../../core/tiles/siteFolders";
+import FolderTile from "./FolderTile.vue";
+import {getSiteBrandPreset} from "../../../shared/utils/brandIcons";
+import {useSiteMove} from "../composables/useSiteMove";
 import TileHost from "./TileHost.vue";
 import AddCard from "./AddCard.vue";
 import GroupHeaderBar from "../../widgets/components/widget-panel/GroupHeaderBar.vue";
-import ConfirmDialog from "../../../shared/ui/dialogs/ConfirmDialog.vue";
+import {useDeleteConfirm} from "../../confirm-delete/composables/useDeleteConfirm";
+import {useFolderDrop} from "../composables/useFolderDrop";
 import EmptyState from "../../../shared/ui/EmptyState.vue";
 import {
   PhArrowDown,
@@ -27,8 +32,9 @@ import {
   PhDeviceMobile,
   PhDeviceTablet,
   PhPlus,
+  PhFolderSimplePlus,
   PhSquaresFour,
-  PhTrash,
+  PhCaretDown,
   PhX,
 } from "@phosphor-icons/vue";
 
@@ -37,20 +43,16 @@ import {useVisibleGroups} from "../composables/useVisibleGroups.ts";
 import {useToast} from "../../../shared/composables/useToast.ts";
 import {queueSiteIconPreload, type SiteIconPreloadHandle} from "../../../shared/utils/iconPreloader.ts";
 import {isExtensionContext} from "../../../shared/utils/icon.ts";
-import {cloneConfigSnapshot} from "../../../shared/utils/configSnapshot.ts";
 
 // Types
 import type {GroupSortKey} from "../../../core/config/types.ts";
-import type {GridPlacement, LayoutProfileId, TileLayouts, TileSizeRules, WorkspaceLayoutProfile} from "../../../core/tiles/contracts.ts";
-import {cloneDefaultWorkspaceLayout, getGridMetrics, MAX_TILE_SPAN, resolveLayoutProfileId, type GridMetrics} from "../../../core/tiles/gridMetrics.ts";
+import type {GridPlacement, LayoutProfileId, TileLayouts, TileSizeRules} from "../../../core/tiles/contracts.ts";
+import {resolveGridAlignment, shortcutLimit, cloneDefaultWorkspaceLayout, getFlowGridMetrics, measureTilePixels, getGridMetrics, MAX_TILE_SPAN, resolveLayoutProfileId, type GridMetrics} from "../../../core/tiles/gridMetrics.ts";
 import {findFirstAvailablePlacement, solveCanvasLayout, type LayoutCommand} from "../../../core/tiles/layoutSolver.ts";
 import {resolveTileDefinition} from "../../../core/tiles/registry.ts";
 import {
-  cloneRuntimeTile,
-  findTile,
   getTileDesktopSize,
   getTileFallbackTitle,
-  getTileLayouts,
   getTileTitle,
   getTileUrl,
   getWorkspaceTileCount,
@@ -58,18 +60,15 @@ import {
   isComponentTile,
   isSiteTile,
   setTileLayouts,
-  setTileSize,
-  setWorkspaceTiles,
   type RuntimeTile,
   type RuntimeWorkspace,
 } from "../../../core/tiles/tileAccess.ts";
-import {
-  cleanupDeletedMusicEmbedTile,
-  restoreMusicEmbedWidgetState,
-  type MusicEmbedCleanupSnapshot,
-} from "../../widgets/builtins/music-embed/cleanup.ts";
 
-type LayoutItem = RuntimeTile;
+import {desktopEntries, fitSize, mixedColumns, type DesktopEntry} from '../../../core/tiles/mixedGrid';
+import type {SiteTile} from '../../../core/tiles/contracts';
+import {useFlowResize} from '../composables/useFlowResize';
+
+type LayoutItem = DesktopEntry;
 type LayoutGroup = RuntimeWorkspace;
 
 const props = defineProps<{
@@ -82,13 +81,26 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "openSettings"): void;
   (e: "openGroupDialog"): void;
-  (e: "openWidgets"): void;
+  (e: "openWidgets", groupId?: string): void;
 }>();
 
 const store = useConfigStore();
 const ui = useUiStore();
 const statsStore = useStateStore();
 const toast = useToast();
+const modern = computed(() => store.config.theme.homeStyle === 'modern');
+const moveTile = useSiteMove();
+const folderDrop = useFolderDrop();
+const mergePreview = folderDrop.preview;
+const insertion = folderDrop.insertion;
+const canvasItems = perGroup(desktopEntries);
+const layoutsOf = (item: LayoutItem) => item.tileType === 'folder' ? item.folder.layouts : item.layouts;
+const folderMembers = perGroup(group => {
+  const members = new Map<string,SiteTile[]>();
+  for (const folder of group.folders || []) members.set(folder.id, []);
+  for (const tile of group.tiles) if (isSiteTile(tile) && tile.folderId) members.get(tile.folderId)?.push(tile);
+  return members;
+});
 
 const dialog = inject("dialog") as { openAddDialog: (gid: string) => void } | undefined;
 const openAddDialog = (gid: string) => dialog?.openAddDialog?.(gid);
@@ -120,7 +132,8 @@ const viewportW = ref(typeof window !== "undefined" ? window.innerWidth : 1280);
 const mobileCols = computed(() => viewportW.value < NARROW_MOBILE_WIDTH ? MOBILE_COLS_NARROW : MOBILE_COLS);
 
 const gridHostEl = ref<HTMLElement | null>(null);
-const availableGridWidth = ref(1280);
+const hostWidth = ref(1280);
+const availableGridWidth = computed(() => Math.min(hostWidth.value, Number(store.config.theme.gridMaxWidth) || 2000));
 let ro: ResizeObserver | null = null;
 let onWindowResize: (() => void) | null = null;
 let pendingGridMeasureFrame: number | null = null;
@@ -141,42 +154,55 @@ const getGroupProfile = (group: LayoutGroup): LayoutProfileId =>
         ? profileOverrideByGroup.value[group.id] || activeLayoutProfile.value
         : activeLayoutProfile.value;
 
-const legacyProfileOverride = computed<Partial<WorkspaceLayoutProfile>>(() => {
-  const iconSize = Number(store.config.theme.iconSize || 60);
-  const showName = store.config.theme.showIconName || store.config.theme.showWidgetName;
-  // labelH 必须与 GlassCard/IconTab 的真实文字行高公式保持一致，
-  // 否则大图标 + 大字号会溢出固定行高，与下一行图标堆叠。
-  const textSize = Number(store.config.theme.iconTextSize || 12);
-  const labelH = showName ? Math.max(18, Math.ceil(textSize * 1.35 + 6)) : 0;
-  // 图标容器(iconSize) + 名称行(labelH) + mt-1(4px) + 上下呼吸空间。
-  const labelSpace = showName ? labelH + 10 : 8;
-  return {
-    unit: Math.max(64, Math.round(iconSize + labelSpace)),
-    gap: Math.max(0, Math.min(48, Math.round(Number(store.config.theme.gap || 20)))),
-  };
+const editInset = computed(() => props.isEditMode ? 34 : 0);
+const flowWidth = computed(() => Math.max(1, hostWidth.value - editInset.value));
+const flowMetrics = computed(() => {
+  const theme = store.config.theme;
+  const options = ui.gridPreview ?? theme.flowGrid;
+  const width = Math.min(flowWidth.value, options?.width ?? (theme.gridMaxWidth || 2000));
+  return getFlowGridMetrics(flowWidth.value, resolveLayoutProfileId(width, isMobile.value), theme, options);
 });
+watchEffect(() => {
+  ui.gridSpace = {width: flowWidth.value, canvas: activeGroupData.value?.workspaceLayout?.mode === 'canvas'};
+});
+const getGroupMetricsForProfile = (group: LayoutGroup, profile: LayoutProfileId): GridMetrics => {
+  const width = Math.max(1, availableGridWidth.value - editInset.value);
+  if (isCanvasLayout(group)) {
+    const metrics = getGridMetrics(width, profile, group.workspaceLayout, profile === 'mobile' ? mobileCols.value : undefined);
+    if (props.isEditMode && profileOverrideByGroup.value[group.id] && profile !== activeLayoutProfile.value) return metrics;
+    const capacity = Math.max(1, Math.floor((width + metrics.gap) / (metrics.unit + metrics.gap)));
+    return {...metrics, cols:Math.min(metrics.cols, capacity), unit:Math.min(width, metrics.unit)};
+  }
+  return flowMetrics.value;
+};
 
-const getGroupMetricsForProfile = (group: LayoutGroup, profile: LayoutProfileId): GridMetrics => getGridMetrics(
-    availableGridWidth.value,
-    profile,
-    group.workspaceLayout,
-    profile === 'mobile' ? mobileCols.value : undefined,
-    group.workspaceLayout ? undefined : legacyProfileOverride.value,
-);
+// Keep one reactive result per workspace. Hidden workspaces can be garbage collected.
+function perGroup<T>(derive: (group: LayoutGroup) => T) {
+  const cache = new WeakMap<LayoutGroup, Readonly<{value: T}>>();
+  return (group: LayoutGroup): T => {
+    let result = cache.get(group);
+    if (!result) {
+      result = computed(() => derive(group));
+      cache.set(group, result);
+    }
+    return result.value;
+  };
+}
 
-const getGroupMetrics = (group: LayoutGroup): GridMetrics => getGroupMetricsForProfile(group, getGroupProfile(group));
+const getGroupMetrics = perGroup(group => getGroupMetricsForProfile(group, getGroupProfile(group)));
 
-const getWidgetTitle = (item: LayoutItem) => getTileFallbackTitle(item, '未命名组件');
+const getWidgetTitle = (item: RuntimeTile) => getTileFallbackTitle(item, '未命名组件');
 
 const getItemTitle = (item: any) => {
   if (!item) return "未命名项目";
+  if (item.tileType === 'folder') return item.folder.title;
   if (isComponentTile(item)) return getWidgetTitle(item);
   return getTileTitle(item).trim() || "未命名网站";
 };
 
 const getItemKindLabel = (item: any) => isComponentTile(item) ? "组件" : "网站";
 
-const isGroupEmpty = (group: LayoutGroup) => getWorkspaceTileCount(group) === 0;
+const isGroupEmpty = (group: LayoutGroup) => getWorkspaceTileCount(group) === 0 && !group.folders?.length;
 
 const handleEmptyGroupAction = (groupId: string) => {
   openAddDialog(groupId);
@@ -192,13 +218,11 @@ function recalcGrid() {
 
   const style = window.getComputedStyle(el);
   const padX = (parseFloat(style.paddingLeft || "0") + parseFloat(style.paddingRight || "0")) || 0;
-  const width = Math.max(0, shellWidth - padX);
+  const width = Math.floor(Math.min(shellWidth, el.getBoundingClientRect().width) - padX);
   if (width <= 0) return;
 
-  availableGridWidth.value = width;
+  hostWidth.value = width;
 }
-
-const recalcGridDebounced = useDebounceFn(() => recalcGrid(), 150, {maxWait: 300});
 
 /**
  * Container width changes caused by focus/sidebar transitions must update in the
@@ -228,7 +252,12 @@ onMounted(() => {
   onMqChange();
   mq.addEventListener?.("change", onMqChange);
 
-  ro = new ResizeObserver(() => scheduleImmediateGridMeasure());
+  // ResizeObserver already runs after layout, before paint. Waiting another
+  // frame here would briefly draw desktop tracks on a narrower screen.
+  ro = new ResizeObserver(([entry]) => {
+    const width = Math.floor(entry.contentRect.width);
+    if (width > 0) hostWidth.value = width;
+  });
   if (gridHostEl.value) ro.observe(gridHostEl.value);
 });
 
@@ -251,36 +280,65 @@ onBeforeUnmount(() => {
   stopCanvasGesture(false);
 });
 
-watch(
-    () => [store.config.theme.iconSize, store.config.theme.iconTextSize, store.config.theme.gap, store.config.theme.showIconName, store.config.theme.showWidgetName, store.config.theme.gridMaxWidth],
-    () => recalcGridDebounced()
-);
+const trackWidth = (metrics: GridMetrics) =>
+    measureTilePixels(metrics.cols, 1, metrics).width + editInset.value;
 
-const gridShellStyle = computed<CSSProperties>(() => {
-  const safeDesktopWidth = Math.max(420, viewportW.value - 48);
-  const maxWidth = isMobile.value ? "100%" : `${Math.min(Number(store.config.theme.gridMaxWidth || 1600), safeDesktopWidth)}px`;
-  return {maxWidth};
-});
+// Keep the measuring parent independent from the calculated track width.
+const alignment = computed(() => resolveGridAlignment(
+  ui.gridPreview ?? store.config.theme.flowGrid,
+  !modern.value || store.config.theme.showAllGroupsInMain || visibleLayoutGroups.value.length > 1,
+));
+const groupStyle = (group: LayoutGroup): CSSProperties => {
+  const metrics = getGroupMetrics(group);
+  const minWidth = props.isEditMode ? 720 : 240;
+  const width = Math.max(minWidth, trackWidth(metrics));
+  if (isCanvasLayout(group)) return {maxWidth:Math.min(width,availableGridWidth.value)+'px'};
+  // Automatic alignment keeps the main column centered under the clock and
+  // lines up short rows with their headings. Explicit alignment also moves it.
+  const align = (ui.gridPreview ?? store.config.theme.flowGrid)?.align;
+  return {
+    maxWidth:width+'px',
+    marginLeft:align==='left' ? 0 : 'auto',
+    marginRight:align==='right' ? 0 : 'auto',
+  };
+};
 
 /** 固定单元网格：列数随容器变化，单元本身保持确定。 */
-const gridStyleOf = (group: LayoutGroup): CSSProperties => {
+const gridStyleOf = perGroup<CSSProperties>(group => {
   const metrics = getGroupMetrics(group);
+  const flow = !isCanvasLayout(group);
+  const sizes = flow ? modelValueOf(group).map(item => renderPlacements(group)[item.id]) : [];
+  if (!modern.value && flow) sizes.push({x:0,y:0,w:1,h:1});
+  if (props.isEditMode) sizes.push({x:0,y:0,w:1,h:1});
+  const cols = flow ? mixedColumns(sizes, metrics.cols) : metrics.cols;
   return {
     display: 'grid',
-    gridTemplateColumns: `repeat(${metrics.cols}, ${metrics.unit}px)`,
-    gridAutoRows: `${metrics.unit}px`,
-    gap: `${metrics.gap}px`,
+    '--caption-height': Math.ceil(Number(store.config.theme.iconTextSize || 13)*1.35) + 7 + 'px',
+    gridTemplateColumns: `repeat(${cols}, ${metrics.unit}px)`,
+    gridAutoRows: `${isCanvasLayout(group) ? metrics.unit : Math.max(metrics.unit, minimumIconHeight.value)}px`,
+    columnGap: metrics.gap+'px',
+    rowGap: (metrics.rowGap ?? metrics.gap)+'px',
     width: '100%',
     minWidth: 0,
-    justifyContent: 'center',
+    justifyContent: !flow || alignment.value === 'center' ? 'safe center'
+        : alignment.value === 'right' ? 'safe end' : 'start',
     justifyItems: 'stretch',
     alignItems: 'start',
-    gridAutoFlow: isCanvasLayout(group) ? 'row' : 'dense',
-    paddingBottom: '40px',
+    gridAutoFlow: 'row',
     '--grid-unit': `${metrics.unit}px`,
     '--grid-gap': `${metrics.gap}px`,
   };
-};
+});
+const minimumIconHeight = computed(() => {
+  const {iconSize, iconTextSize, showIconName} = store.config.theme;
+  return Number(iconSize) + (showIconName ? Math.ceil(Number(iconTextSize) * 1.35) + (modern.value ? 7 : 10) : 0);
+});
+const iconLimit = perGroup(group => {
+  const {unit} = getGroupMetrics(group);
+  if (!isCanvasLayout(group)) return unit;
+  const caption = minimumIconHeight.value - Number(store.config.theme.iconSize);
+  return Math.max(20,unit-caption);
+});
 const densityItemClass = computed(() => `density-mode-${store.config.theme.density || "normal"}`);
 
 const PRELOAD_CURRENT_GROUP_LIMIT = 48;
@@ -295,10 +353,10 @@ const mainGridCreatedAt = globalThis.performance?.now ? globalThis.performance.n
 const gridNow = () => globalThis.performance?.now ? globalThis.performance.now() : Date.now();
 const isStartupPreloadWindow = () => gridNow() - mainGridCreatedAt < PRELOAD_STARTUP_WINDOW_MS;
 
-const isAutoIconSiteItem = (item: LayoutItem) => {
+const isAutoIconSiteItem = (item: RuntimeTile) => {
   if (!item || !isSiteTile(item)) return false;
   const iconType = item.iconType || "auto";
-  return iconType === "auto" && typeof item.url === "string" && item.url.trim().length > 0;
+  return iconType === "auto" && !getSiteBrandPreset(item) && typeof item.url === "string" && item.url.trim().length > 0;
 };
 
 const collectAutoIconUrls = (groups: LayoutGroup[], limit: number) => {
@@ -416,21 +474,29 @@ const clampCoordinate = (value: unknown, fallback = 0) => {
 const isCanvasLayout = (group: LayoutGroup) => group.workspaceLayout?.mode === 'canvas';
 
 const getTileSizeRules = (item: LayoutItem): TileSizeRules | undefined => {
+  if (item.tileType === 'folder') return {min:{w:1,h:1},max:shortcutLimit,default:{w:1,h:1}};
   const definition = resolveTileDefinition(item.tileType, store.config.tileInstalls);
   return 'sizes' in definition ? definition.sizes : undefined;
 };
 
 const getCanvasSizeRules = (group: LayoutGroup) => Object.fromEntries(
-    getWorkspaceTiles(group).map((item) => [item.id, getTileSizeRules(item)]),
+    canvasItems(group).map((item) => [item.id, getTileSizeRules(item)]),
 ) as Record<string, TileSizeRules | undefined>;
 
+const {flowResize, startFlowResize, cancelFlowResize} = useFlowResize(getTileSizeRules);
 const getFlowItemSize = (item: LayoutItem, metrics: GridMetrics) => {
+  if (flowResize.value?.id === item.id) return fitSize(flowResize.value, metrics.cols);
+  if (item.tileType === 'folder') {
+    const lateral = store.config.theme.folderLabel === 'right' && store.config.theme.showIconName;
+    return fitSize(item.folder.flowSize || {w:lateral ? 2 : 1, h:1}, metrics.cols);
+  }
   if (!isComponentTile(item)) {
+    if (item.flowSize) return fitSize(item.flowSize,metrics.cols);
     if ((store.config.theme.siteLayoutMode || 'icon') !== 'card') return {w: 1, h: 1};
-    return {
-      w: clampSpan(props.siteCardW || store.config.theme.siteCard?.w || 3, 1, metrics.cols),
+    return fitSize({
+      w: clampSpan(props.siteCardW || store.config.theme.siteCard?.w || 3, 1),
       h: clampSpan(props.siteCardH || store.config.theme.siteCard?.h || 1, 1),
-    };
+    },metrics.cols);
   }
   const size = getTileDesktopSize(item);
   return {
@@ -440,13 +506,14 @@ const getFlowItemSize = (item: LayoutItem, metrics: GridMetrics) => {
 };
 
 const getCanvasItemSize = (item: LayoutItem, metrics: GridMetrics) => {
+  if (item.tileType === 'folder') return fitSize(layoutsOf(item)?.desktop || getFlowItemSize(item, metrics),metrics.cols);
   const desktopSize = getTileDesktopSize(item);
   const sizeRules = getTileSizeRules(item);
-  const profileFallbackSize = metrics.profile === 'mobile' && !getTileLayouts(item)?.mobile
+  const profileFallbackSize = metrics.profile === 'mobile' && !layoutsOf(item)?.mobile
       ? sizeRules?.mobileFallback
       : undefined;
   const preferredSize = profileFallbackSize || desktopSize || sizeRules?.default || {w: 1, h: 1};
-  const hasStoredLayout = !!getTileLayouts(item)?.desktop;
+  const hasStoredLayout = !!layoutsOf(item)?.desktop;
   const legacySiteCard = !isComponentTile(item)
       && !hasStoredLayout
       && (store.config.theme.siteLayoutMode || 'icon') === 'card';
@@ -468,19 +535,23 @@ const isPlacementWithinMetrics = (placement: GridPlacement, metrics: GridMetrics
     && placement.x + placement.w <= metrics.cols;
 
 const getStoredPlacement = (item: LayoutItem, profile: LayoutProfileId) =>
-    getTileLayouts(item)?.[profile] || getTileLayouts(item)?.desktop;
+    layoutsOf(item)?.[profile] || layoutsOf(item)?.desktop;
 
 const collectCanvasPlacements = (group: LayoutGroup, metrics = getGroupMetrics(group)) => {
-  const placements: Record<string, GridPlacement> = {};
-  for (const item of getWorkspaceTiles(group)) {
+  const placements: Record<string, GridPlacement> = Object.create(null);
+  const ordered = [...canvasItems(group)].sort((a,b) =>
+    Number(!!getStoredPlacement(b, metrics.profile)) - Number(!!getStoredPlacement(a, metrics.profile)));
+  for (const item of ordered) {
     const stored = getStoredPlacement(item, metrics.profile);
-    const size = getCanvasItemSize(item, metrics);
+    const fallback = getCanvasItemSize(item, metrics);
+    const size = stored && (item.tileType === 'site' || item.tileType === 'folder')
+      ? fitSize(stored,metrics.cols) : fallback;
     const candidate = stored
       ? {
           x: clampCoordinate(stored.x),
           y: clampCoordinate(stored.y),
           w: clampSpan(stored.w, size.w, metrics.cols),
-          h: clampSpan(stored.h, size.h),
+          h: item.tileType === 'site' || item.tileType === 'folder' ? size.h : clampSpan(stored.h, size.h),
         }
         : undefined;
     if (candidate && isPlacementWithinMetrics(candidate, metrics)
@@ -497,15 +568,28 @@ const collectCanvasPlacements = (group: LayoutGroup, metrics = getGroupMetrics(g
   return placements;
 };
 
+// Drag operations still compute snapshots for their explicit source/target profiles.
+const canvasPreview = shallowRef<{group: LayoutGroup; placements: Record<string,GridPlacement>}>();
+const renderPlacements = perGroup(group => {
+  if (canvasPreview.value?.group === group) return canvasPreview.value.placements;
+  const metrics = getGroupMetrics(group);
+  if (isCanvasLayout(group)) return collectCanvasPlacements(group, metrics);
+  const result: Record<string, GridPlacement> = Object.create(null);
+  for (const tile of canvasItems(group)) {
+    result[tile.id] = {x:0, y:0, ...getFlowItemSize(tile, metrics)};
+  }
+  return result;
+});
+
 const getTileRenderPlacement = (
     group: LayoutGroup,
     item: LayoutItem,
     metrics = getGroupMetrics(group),
 ): GridPlacement => {
-  const canvas = isCanvasLayout(group);
-  const size = canvas ? getCanvasItemSize(item, metrics) : getFlowItemSize(item, metrics);
-  if (!canvas) return {x: 0, y: 0, ...size};
-  return collectCanvasPlacements(group, metrics)[item.id] || {x: 0, y: 0, ...size};
+  const cached = renderPlacements(group)[item.id];
+  if (cached) return cached;
+  const size = isCanvasLayout(group) ? getCanvasItemSize(item, metrics) : getFlowItemSize(item, metrics);
+  return {x:0, y:0, ...size};
 };
 
 const getItemStyle = (group: LayoutGroup, item: LayoutItem): CSSProperties => {
@@ -539,18 +623,23 @@ const applyCanvasPlacements = (
     profile: LayoutProfileId,
     placements: Record<string, GridPlacement>,
 ) => {
-  for (const item of getWorkspaceTiles(group)) {
+  for (const item of canvasItems(group)) {
     const placement = placements[item.id];
     if (!placement) continue;
-    const existing = getTileLayouts(item);
+    const existing = layoutsOf(item);
     const layouts: TileLayouts = {
       desktop: existing?.desktop || {...placement},
       ...(existing?.tablet ? {tablet: existing.tablet} : {}),
       ...(existing?.mobile ? {mobile: existing.mobile} : {}),
       [profile]: {...placement},
     };
+    if (samePlacement(existing?.[profile], placement)) continue;
+    if (item.tileType === 'folder') {
+      item.folder.layouts = layouts;
+      touchWorkspace(group);
+      continue;
+    }
     setTileLayouts(item, layouts);
-    if (profile === 'desktop') setTileSize(item, placement.w, placement.h);
   }
 };
 
@@ -564,6 +653,7 @@ const toggleCanvasLayout = (group: LayoutGroup) => {
   const current = group.workspaceLayout || cloneDefaultWorkspaceLayout();
   const nextMode = current.mode === 'canvas' ? 'flow' : 'canvas';
   group.workspaceLayout = {...current, mode: nextMode};
+  touchWorkspace(group);
   if (nextMode === 'canvas') {
     group.sortKey = 'custom';
     initializeCanvasLayout(group);
@@ -606,7 +696,9 @@ type CanvasGesture = {
   initial: GridPlacement;
   originalPlacements: Record<string, GridPlacement>;
   metrics: GridMetrics;
-  changed: boolean;
+  rules: ReturnType<typeof getCanvasSizeRules>;
+  deltaX: number;
+  deltaY: number;
 };
 
 type CanvasHistoryEntry = {
@@ -691,7 +783,7 @@ const hasPlacementCollision = (placements: Record<string, GridPlacement>, candid
 
 const buildFirstFitCanvasPlacements = (group: LayoutGroup, metrics: GridMetrics) => {
   const placements: Record<string, GridPlacement> = {};
-  for (const item of getWorkspaceTiles(group)) {
+  for (const item of canvasItems(group)) {
     const size = getCanvasItemSize(item, metrics);
     const placement = findFirstAvailablePlacement(placements, metrics.cols, size);
     if (placement) placements[item.id] = placement;
@@ -705,7 +797,7 @@ const projectCanvasPlacementsToProfile = (
     targetMetrics: GridMetrics,
 ) => {
   const placements: Record<string, GridPlacement> = {};
-  const orderedItems = [...getWorkspaceTiles(group)].sort((left, right) => {
+  const orderedItems = [...canvasItems(group)].sort((left, right) => {
     const a = sourcePlacements[left.id];
     const b = sourcePlacements[right.id];
     if (!a && !b) return left.id.localeCompare(right.id);
@@ -755,7 +847,7 @@ const samePlacement = (left: GridPlacement | undefined, right: GridPlacement | u
 
 const getCanvasProfileDiffCount = (group: LayoutGroup, profile: LayoutProfileId) => {
   if (!isCanvasLayout(group) || profile === 'desktop') return 0;
-  return getWorkspaceTiles(group).filter((item) => !samePlacement(getTileLayouts(item)?.desktop, getTileLayouts(item)?.[profile])).length;
+  return canvasItems(group).filter((item) => !samePlacement(layoutsOf(item)?.desktop, layoutsOf(item)?.[profile])).length;
 };
 
 const getCanvasProfileDiffLabel = (group: LayoutGroup) => {
@@ -814,7 +906,7 @@ const selectedCanvasItem = computed(() => {
   const group = selectedCanvasGroup.value;
   const selection = selectedCanvasTile.value;
   if (!group || !selection) return undefined;
-  return findTile(group, selection.tileId);
+  return canvasItems(group).find(entry => entry.id === selection.tileId);
 });
 const showCanvasMobileToolbar = computed(() => {
   const group = selectedCanvasGroup.value;
@@ -836,9 +928,9 @@ const runCanvasLayoutCommand = (
     commandFactory: (placement: GridPlacement, metrics: GridMetrics) => LayoutCommand,
     announcement: string,
 ) => {
-  if (!props.isEditMode || !isCanvasLayout(group)) return false;
+  if (!isCanvasLayout(group)) return false;
   const metrics = getGroupMetrics(group);
-  const before = initializeCanvasLayout(group, metrics);
+  const before = collectCanvasPlacements(group, metrics);
   const current = before[item.id];
   if (!current) return false;
   const result = solveCanvasLayout({
@@ -949,16 +1041,32 @@ const handleCanvasTileKeydown = (event: KeyboardEvent, group: LayoutGroup, item:
   else moveCanvasTile(group, item, arrowDelta[0], arrowDelta[1]);
 };
 
+let suppressCanvasClickUntil = 0;
+const onCellClick = (event:MouseEvent,group:LayoutGroup,item:LayoutItem) => {
+  if (event.detail && performance.now() < suppressCanvasClickUntil) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  selectCanvasTile(group,item);
+};
+
 const stopCanvasGesture = (save = false) => {
   if (!canvasGesture) return;
   const gesture = canvasGesture;
   window.removeEventListener('pointermove', handleCanvasPointerMove);
   window.removeEventListener('pointerup', handleCanvasPointerUp);
-  window.removeEventListener('pointercancel', handleCanvasPointerUp);
+  window.removeEventListener('pointercancel', cancelCanvasGesture);
+  window.removeEventListener('blur', cancelCanvasGesture);
+  window.removeEventListener('resize', cancelCanvasGesture);
+  window.removeEventListener('keydown', cancelCanvasKey,true);
   canvasGesture = null;
   ui.setDragState(false);
-  if (save && gesture.changed) {
-    const after = collectCanvasPlacements(gesture.group, gesture.metrics);
+  if (gesture.deltaX || gesture.deltaY) suppressCanvasClickUntil = performance.now() + 160;
+  const after = canvasPreview.value?.placements;
+  canvasPreview.value = undefined;
+  if (save && after) {
+    applyCanvasPlacements(gesture.group,gesture.metrics.profile,after);
     recordCanvasHistory({
       groupId: gesture.group.id,
       profile: gesture.metrics.profile,
@@ -969,13 +1077,26 @@ const stopCanvasGesture = (save = false) => {
   }
 };
 
+const cancelCanvasGesture = () => stopCanvasGesture(false);
+const cancelCanvasKey = (e:KeyboardEvent) => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  cancelCanvasGesture();
+};
+
 const handleCanvasPointerMove = (event: PointerEvent) => {
   const gesture = canvasGesture;
   if (!gesture || event.pointerId !== gesture.pointerId) return;
   const step = gesture.metrics.unit + gesture.metrics.gap;
   const deltaX = Math.round((event.clientX - gesture.startX) / step);
   const deltaY = Math.round((event.clientY - gesture.startY) / step);
-  if (deltaX === 0 && deltaY === 0) return;
+  if (gesture.deltaX === deltaX && gesture.deltaY === deltaY) return;
+  gesture.deltaX = deltaX;
+  gesture.deltaY = deltaY;
+  if (deltaX === 0 && deltaY === 0) {
+    canvasPreview.value = undefined;
+    return;
+  }
 
   const command = gesture.mode === 'move'
       ? {
@@ -996,15 +1117,15 @@ const handleCanvasPointerMove = (event: PointerEvent) => {
   const result = solveCanvasLayout({
     cols: gesture.metrics.cols,
     placements: gesture.originalPlacements,
-    sizeRules: getCanvasSizeRules(gesture.group),
+    sizeRules: gesture.rules,
   }, command);
-  if (result.rejected) return;
-  applyCanvasPlacements(gesture.group, gesture.metrics.profile, result.placements);
-  gesture.changed = result.changedTileIds.length > 0;
+  if (!result.rejected) canvasPreview.value = result.changedTileIds.length
+    ? {group:gesture.group,placements:result.placements} : undefined;
 };
 
 const handleCanvasPointerUp = (event: PointerEvent) => {
   if (!canvasGesture || event.pointerId !== canvasGesture.pointerId) return;
+  handleCanvasPointerMove(event);
   stopCanvasGesture(true);
 };
 
@@ -1016,15 +1137,16 @@ const startCanvasGesture = (
 ) => {
   if (!props.isEditMode || !isCanvasLayout(group) || event.button !== 0) return;
   const target = event.target as Element | null;
-  if (mode === 'move' && target?.closest('.delete-btn, .canvas-resize-handle')) return;
+  if (mode === 'move' && target?.closest('.delete-btn, .move-btn, .canvas-resize-handle')) return;
   selectCanvasTile(group, item);
   stopCanvasGesture(false);
   const metrics = getGroupMetrics(group);
-  const originalPlacements = initializeCanvasLayout(group, metrics);
+  const originalPlacements = collectCanvasPlacements(group, metrics);
   const initial = originalPlacements[item.id];
   if (!initial) return;
   event.preventDefault();
   event.stopPropagation();
+  if (event.currentTarget instanceof Element) event.currentTarget.setPointerCapture(event.pointerId);
   canvasGesture = {
     group,
     itemId: item.id,
@@ -1035,30 +1157,35 @@ const startCanvasGesture = (
     initial,
     originalPlacements,
     metrics,
-    changed: false,
+    rules: getCanvasSizeRules(group),
+    deltaX:0,
+    deltaY:0,
   };
   ui.setDragState(true, group.id, item);
   window.addEventListener('pointermove', handleCanvasPointerMove, {passive: false});
   window.addEventListener('pointerup', handleCanvasPointerUp, {passive: true});
-  window.addEventListener('pointercancel', handleCanvasPointerUp, {passive: true});
+  window.addEventListener('pointercancel', cancelCanvasGesture);
+  window.addEventListener('resize', cancelCanvasGesture);
+  window.addEventListener('blur', cancelCanvasGesture);
+  window.addEventListener('keydown', cancelCanvasKey,true);
 };
 
-const canvasLayoutPresence = computed(() => (store.config.layout as LayoutGroup[])
-    .map((group) => `${group.id}:${group.workspaceLayout?.mode || 'flow'}:${getWorkspaceTiles(group).map((item) => `${item.id}:${getTileLayouts(item)?.desktop ? '1' : '0'}`).join(',')}`)
-    .join('|'));
+// Only canvas workspaces need positions. Avoid watching the entire site's
+// tile tree (and allocating a serialized signature) on every flow-grid edit.
+const incompleteCanvases = computed(() =>
+    (store.config.layout as LayoutGroup[]).filter(group =>
+        isCanvasLayout(group) && canvasItems(group).some(t => !layoutsOf(t)?.desktop)));
 
-watch(canvasLayoutPresence, () => {
-  let changed = false;
-  for (const group of store.config.layout as LayoutGroup[]) {
-    if (!isCanvasLayout(group) || getWorkspaceTiles(group).every((item) => getTileLayouts(item)?.desktop)) continue;
-    initializeCanvasLayout(group);
-    changed = true;
-  }
-  if (changed) void store.saveConfig();
+watch(incompleteCanvases, groups => {
+  if (!groups.length) return;
+  for (const group of groups) initializeCanvasLayout(group);
+  void store.saveConfig();
 }, {flush: 'post'});
 
 watch(() => props.isEditMode, (editing) => {
   if (!editing) {
+    cancelFlowResize();
+    cancelCanvasGesture();
     selectedCanvasTile.value = null;
     profileOverrideByGroup.value = {};
   }
@@ -1070,41 +1197,31 @@ watch(() => props.isEditMode, (editing) => {
 const getSortKey = (group: LayoutGroup): GroupSortKey => (group.sortKey || "custom") as GroupSortKey;
 
 const getDisplayItems = (group: LayoutGroup): LayoutItem[] => {
-  const tiles = getWorkspaceTiles(group);
+  const tiles = canvasItems(group);
   if (isCanvasLayout(group)) return tiles;
   const key = getSortKey(group);
   if (key === "custom") return tiles;
 
   const items = [...tiles];
   if (key === "name") {
-    return items.sort((a, b) => getTileTitle(a).localeCompare(getTileTitle(b), "zh-CN"));
+    return items.sort((a, b) => getItemTitle(a).localeCompare(getItemTitle(b), "zh-CN"));
   }
   if (key === "lastVisited") {
     return items.sort((a, b) => {
       const timeA = statsStore.getLastVisited(a.id);
       const timeB = statsStore.getLastVisited(b.id);
       if (timeB !== timeA) return timeB - timeA;
-      return getTileTitle(a).localeCompare(getTileTitle(b), "zh-CN");
+      return getItemTitle(a).localeCompare(getItemTitle(b), "zh-CN");
     });
   }
   return items;
 };
 
-const canFreeReorder = (group: LayoutGroup) => !isCanvasLayout(group) && !props.isEditMode && getSortKey(group) === "custom";
+const modelValueOf = perGroup(getDisplayItems);
 
-const modelValueOf = (group: LayoutGroup) => (props.isEditMode ? getWorkspaceTiles(group) : getDisplayItems(group));
-
-const updateModelValue = (group: LayoutGroup, val: LayoutItem[]) => {
-  if (isCanvasLayout(group)) return;
-  if (props.isEditMode) {
-    setWorkspaceTiles(group, val);
-    store.saveConfig();
-    return;
-  }
-  if (getSortKey(group) === "custom") {
-    setWorkspaceTiles(group, val);
-    store.saveConfig();
-  }
+const recover = (item: LayoutItem) => {
+  if (item.tileType.startsWith('external:')) window.dispatchEvent(new CustomEvent('voidtab:manage-widgets'));
+  else emit('openWidgets');
 };
 
 const viewOnlyGroup = (gid: string) => ({
@@ -1113,44 +1230,24 @@ const viewOnlyGroup = (gid: string) => ({
   put: false,
 });
 
-// Track the last drag-over point so a tile dropped onto a sidebar group button
-// can be moved there even when Sortable's native drop event does not reach the
-// sidebar. moveSite is idempotent, so this never double-moves alongside the
-// sidebar's own @drop handler.
-let lastDragOverX = 0;
-let lastDragOverY = 0;
-const trackDragOverPoint = (event: DragEvent) => {
-  lastDragOverX = event.clientX;
-  lastDragOverY = event.clientY;
-};
-
-const moveToSidebarGroupIfDropped = () => {
-  const ds = ui.dragState;
-  if (!ds?.isDragging || !ds.item?.id || !ds.fromGroupId) return;
-  if (!lastDragOverX && !lastDragOverY) return;
-  const el = document.elementFromPoint(lastDragOverX, lastDragOverY) as Element | null;
-  const groupEl = el?.closest?.('[data-group-id]') as HTMLElement | null;
-  const toGroupId = groupEl?.dataset.groupId;
-  if (toGroupId && toGroupId !== ds.fromGroupId) {
-    store.moveSite(ds.fromGroupId, toGroupId, ds.item.id);
-  }
-};
-
+let dragGeneration = 0;
 const onDragStart = (event: any, group: LayoutGroup) => {
-  const arr = modelValueOf(group);
-  const item = arr?.[event.oldIndex];
+  const item = modelValueOf(group).find(entry => entry.id === event.item?.dataset.gridId);
+  dragGeneration++;
+  resetLongPressState();
   if (item) ui.setDragState(true, group.id, item);
-  lastDragOverX = 0;
-  lastDragOverY = 0;
-  window.addEventListener('dragover', trackDragOverPoint, true);
+  folderDrop.start();
 };
 
 const onDragEnd = () => {
-  window.removeEventListener('dragover', trackDragOverPoint, true);
-  moveToSidebarGroupIfDropped();
-  requestAnimationFrame(() => {
-    setTimeout(() => ui.setDragState(false), 200);
-  });
+  const dropTarget = folderDrop.finish();
+  const ds = ui.dragState;
+  if (dropTarget && ds.isDragging && ds.item?.id && ds.fromGroupId &&
+      (dropTarget.folderId || dropTarget.groupId !== ds.fromGroupId)) {
+    moveTile(ds.fromGroupId, dropTarget.groupId, ds.item.id, dropTarget.folderId);
+  }
+  const generation = dragGeneration;
+  window.setTimeout(() => { if (generation === dragGeneration) ui.setDragState(false); }, 120);
 };
 
 const TOUCH_LONG_PRESS_MS = 450;
@@ -1171,7 +1268,7 @@ const resetLongPressState = () => {
 };
 
 const shouldEnableLongPress = (e: PointerEvent) => {
-  if (props.isEditMode || ui.dragState.isDragging) return false;
+  if (props.isEditMode || ui.dragState.isDragging || e.pointerType === 'mouse') return false;
   if (e.pointerType === "touch" || e.pointerType === "pen") return true;
   return !!window.matchMedia?.("(pointer: coarse)")?.matches;
 };
@@ -1220,12 +1317,12 @@ const handleSitePointerEnd = (e: PointerEvent) => {
 };
 
 const handleSiteClickCapture = (e: MouseEvent, item: any) => {
-  if (!suppressNextSiteClick) return;
-  if (Date.now() > suppressNextSiteClick.until) {
-    suppressNextSiteClick = null;
+  if (suppressNextSiteClick && Date.now() > suppressNextSiteClick.until) suppressNextSiteClick = null;
+  if (!suppressNextSiteClick || suppressNextSiteClick.siteId !== String(item?.id || "")) {
+    if (!props.isEditMode && !ui.dragState.isDragging && store.config.theme.enableHistory && isSiteTile(item))
+      statsStore.recordVisit(item.id);
     return;
   }
-  if (suppressNextSiteClick.siteId !== String(item?.id || "")) return;
   e.preventDefault();
   e.stopPropagation();
   suppressNextSiteClick = null;
@@ -1234,128 +1331,35 @@ const handleSiteClickCapture = (e: MouseEvent, item: any) => {
 const handleBlankContextMenu = (e: MouseEvent, groupId: string) => {
   ui.openContextMenu(e, null, "blank", groupId);
 };
-const handleItemContextMenu = (e: MouseEvent, item: any, groupId: string) => {
-  if (Date.now() < suppressNativeContextMenuUntil) return;
-  const type = isComponentTile(item) ? "widget" : "site";
-  ui.openContextMenu(e, item, type, groupId);
-};
-
-type DeleteTarget = { groupId: string; itemId: string };
-type DeletedItemSnapshot = {
-  groupId: string;
-  index: number;
-  item: LayoutItem;
-  title: string;
-  kindLabel: string;
-  music?: MusicEmbedCleanupSnapshot | null;
-};
-
-const deleteDialogOpen = ref(false);
-const deleteTarget = ref<DeleteTarget | null>(null);
-
-const findGroupById = (groupId: string) => {
-  return (store.config.layout as LayoutGroup[]).find((group) => group.id === groupId);
-};
-
-const cloneLayoutItem = (item: LayoutItem) => cloneRuntimeTile(cloneConfigSnapshot(item));
-
-const cancelDelete = () => {
-  deleteDialogOpen.value = false;
-  deleteTarget.value = null;
-};
-
-const askDelete = (groupId: string, itemId: string) => {
-  const group = findGroupById(groupId);
-  const item = findTile(group, itemId);
-  if (!item) {
-    toast.warning("这个项目已经不在当前分组中。");
-    ui.announce("这个项目已经不在当前分组中");
-    return;
+const handleItemContextMenu = (e:MouseEvent,item:LayoutItem,group:LayoutGroup) => {
+  if (ui.dragState.isDragging || Date.now() < suppressNativeContextMenuUntil) return;
+  if (item.tileType === 'folder') ui.openContextMenu(e,item.folder,'folder',group.id);
+  else ui.openContextMenu(e,item,isComponentTile(item) ? 'widget' : 'site',group.id);
+  if (isCanvasLayout(group)) {
+    const {x,w,h} = getTileRenderPlacement(group,item);
+    ui.contextMenu.canvas = {
+      w,h,maxWidth:getGroupMetrics(group).cols - x,
+      resize: (width,height) => resizeCanvasTile(group,item,width-w,height-h),
+    };
   }
-
-  deleteTarget.value = {groupId, itemId};
-  deleteDialogOpen.value = true;
 };
 
-const restoreDeletedItem = (snapshot: DeletedItemSnapshot) => {
-  const group = findGroupById(snapshot.groupId);
-  if (!group) {
-    toast.error("原分组不存在，无法撤销这次移除。");
-    ui.announce("原分组不存在，无法撤销这次移除");
-    return;
-  }
-
-  if (getWorkspaceTiles(group).some((item) => item.id === snapshot.item.id)) {
-    toast.info(`「${snapshot.title}」已经在分组中。`);
-    ui.announce(`${snapshot.title}已经在分组中`);
-    return;
-  }
-
-  const tiles = getWorkspaceTiles(group);
-  const index = Math.max(0, Math.min(snapshot.index, tiles.length));
-  tiles.splice(index, 0, cloneLayoutItem(snapshot.item));
-  restoreMusicEmbedWidgetState(store.config, snapshot.music);
-  void store.saveConfig();
-
-  toast.success(`已恢复「${snapshot.title}」。`);
-  ui.announce(`已恢复${snapshot.kindLabel}${snapshot.title}`);
-};
-
-const confirmDelete = () => {
-  if (!deleteTarget.value) return;
-
-  const {groupId, itemId} = deleteTarget.value;
-  const group = findGroupById(groupId);
-  const tiles = group ? getWorkspaceTiles(group) : [];
-  const index = tiles.findIndex((item) => item.id === itemId);
-  const item = index >= 0 ? tiles[index] : null;
-
-  if (!group || !item) {
-    cancelDelete();
-    toast.warning("这个项目已经被移除，列表已更新。");
-    ui.announce("这个项目已经被移除，列表已更新");
-    return;
-  }
-
-  const snapshot: DeletedItemSnapshot = {
-    groupId,
-    index,
-    item: cloneLayoutItem(item),
-    title: getItemTitle(item),
-    kindLabel: getItemKindLabel(item),
-    music: cleanupDeletedMusicEmbedTile(store.config, item),
-  };
-
-  store.removeSite(groupId, itemId);
-  void store.saveConfig();
-  cancelDelete();
-
-  toast.warning(`已移除「${snapshot.title}」。`, {
-    duration: 6000,
-    action: {
-      label: "撤销",
-      handler: () => restoreDeletedItem(snapshot),
-    },
-  });
-  ui.announce(`已移除${snapshot.kindLabel}${snapshot.title}，可在通知中选择撤销`);
-};
+const deletion = useDeleteConfirm();
+const askDelete = (groupId: string, siteId: string) => deletion.open({kind:'site', groupId, siteId});
 </script>
 
 <template>
-  <div
-      class="w-full flex flex-col items-center md:pb-20"
-      :style="{ paddingBottom: `calc(env(safe-area-inset-bottom) + 96px)` }"
-  >
+  <div class="w-full flex flex-col items-center">
     <div
-        class="w-full transition-all duration-300 px-2 md:px-8 overflow-x-hidden"
-        :style="gridShellStyle"
+        class="w-full"
+        :class="modern ? 'desktop-grid' : 'classic-grid'"
         ref="gridHostEl"
     >
       <EmptyState
           v-if="!hasVisibleGroups"
           :icon="PhSquaresFour"
           title="还没有分组"
-          description="新建一个分组后，就可以把常用网站和组件放在这里。"
+          description="新建一个分组，收纳常用网站和卡片。"
           actionLabel="新建分组"
           secondaryActionLabel="打开设置"
           ariaLabel="空白主页"
@@ -1365,7 +1369,9 @@ const confirmDelete = () => {
 
       <template v-for="group in visibleLayoutGroups" :key="group.id">
         <div
-            class="group-section transition-all duration-300 mb-10 animate-fade-in w-full scroll-mt-24"
+            class="group-section animate-fade-in w-full mx-auto scroll-mt-24"
+            :class="{'preview-bounds': ui.gridPreview && !isCanvasLayout(group)}"
+            :style="groupStyle(group)"
             role="region"
             :aria-label="`${group.title}分组`"
             :aria-current="group.id === activeGroupId ? 'page' : undefined"
@@ -1373,7 +1379,8 @@ const confirmDelete = () => {
             :data-group-section-id="group.id"
         >
           <GroupHeaderBar
-              v-if="!isEditMode"
+              v-if="!isEditMode && (!modern || visibleLayoutGroups.length > 1)"
+              :sortable="!isCanvasLayout(group)"
               :group-name="group.title"
               :count="getWorkspaceTileCount(group)"
               :sort-key="isCanvasLayout(group) ? 'custom' : getSortKey(group)"
@@ -1383,17 +1390,22 @@ const confirmDelete = () => {
 
           <!-- 编辑模式分组标题：主题色 + 主题面板变量 -->
           <div
-              v-if="isEditMode"
+              v-if="isEditMode" @click.stop
               class="group-edit-title px-2 mb-3 font-bold tracking-wider text-sm flex items-center gap-2 select-none"
           >
             <div class="w-1 h-4 rounded-full group-edit-bar"></div>
-            <span>{{ group.title }}</span>
+            <button type="button" title="管理分组" class="group-settings" @click="ui.openContextMenu($event,group,'group',group.id)"><span class="truncate">{{ group.title }}</span><PhCaretDown :size="14"/></button>
             <div class="ml-auto flex items-center gap-2">
+              <select v-if="!isCanvasLayout(group)" aria-label="内容排序" class="layout-mode-chip"
+                      :value="getSortKey(group)" @change="store.updateGroupSort(group.id, ($event.target as HTMLSelectElement).value as GroupSortKey)">
+                <option value="custom">手动排序</option><option value="name">按名称排序</option><option value="lastVisited">最近访问</option>
+              </select>
               <button
                   type="button"
                   class="layout-mode-chip ignore-drag"
                   :class="{ 'is-canvas': isCanvasLayout(group) }"
                   :aria-pressed="isCanvasLayout(group)"
+                  :title="isCanvasLayout(group) ? '切换为自动排列' : '切换为自由布局'"
                   @click.stop="toggleCanvasLayout(group)"
               >
                 {{ isCanvasLayout(group) ? '自由布局' : '自动排列' }}
@@ -1483,29 +1495,32 @@ const confirmDelete = () => {
               :icon="PhSquaresFour"
               :actionIcon="PhPlus"
               title="这个分组还没有内容"
-              description="添加常用网站或组件后，它们会显示在这个分组里。"
+              description="添加网站、卡片，或从其他分组移入网站。"
               actionLabel="添加网站"
-              secondaryActionLabel="打开组件库"
+              secondaryActionLabel="添加卡片"
               :ariaLabel="`${group.title}分组为空`"
               @action="handleEmptyGroupAction(group.id)"
-              @secondaryAction="emit('openWidgets')"
+              @secondaryAction="emit('openWidgets', group.id)"
           />
 
-          <VueDraggable
-              v-else
-              :key="(isEditMode ? 'edit-' : 'view-') + group.id + '-' + (group.sortKey || 'custom') + '-' + getCanvasProfile(group)"
+          <div v-if="!isGroupEmpty(group) || isEditMode" class="w-full"
+               :class="{'wide-canvas': isCanvasLayout(group) && trackWidth(getGroupMetrics(group)) > availableGridWidth}">
+            <VueDraggable
+              :key="group.id + '-' + (group.sortKey || 'custom')"
               :modelValue="modelValueOf(group)"
-              @update:modelValue="(val:any) => updateModelValue(group, val)"
-              :animation="200"
-              :group="isEditMode ? 'voidtab-shared-group' : viewOnlyGroup(group.id)"
-              filter=".ignore-drag"
-              class="w-full min-h-[120px]"
-              :class="[{ 'edit-grid-shell': isEditMode, 'canvas-grid-shell': isCanvasLayout(group) }]"
+              :group="viewOnlyGroup(group.id)"
+              :sort="false"
+              :delay-on-touch-only="true" :delay="160"
+              draggable=".site-tile[data-grid-id]"
+              filter=".ignore-drag,input,textarea,select,[contenteditable=true]"
+              :prevent-on-filter="false"
+              class="w-full tile-lane"
+              :class="{'edit-grid-shell': isEditMode, 'canvas-grid-shell': isCanvasLayout(group)}"
               ghost-class="sortable-ghost"
               @start="(e) => onDragStart(e, group)"
               @end="onDragEnd"
               :style="gridStyleOf(group)"
-              :disabled="isCanvasLayout(group) || (!isEditMode && !canFreeReorder(group))"
+              :disabled="isCanvasLayout(group) || getSortKey(group)!=='custom'"
               @contextmenu.prevent.self="handleBlankContextMenu($event, group.id)"
               role="list"
               :aria-label="`${group.title}内容网格`"
@@ -1515,13 +1530,18 @@ const confirmDelete = () => {
                 :key="item.id"
                 :style="getItemStyle(group, item)"
                 class="site-tile relative"
-                :class="[{ 'arrange-mode': isEditMode, 'canvas-tile': isCanvasLayout(group), 'canvas-arrange-mode': isCanvasLayout(group) && isEditMode, 'canvas-selected': isSelectedCanvasTile(group, item) }, densityItemClass]"
+                :data-grid-id="item.id"
+                :data-single-column="getTileRenderPlacement(group,item).w===1 && (item.tileType==='site' || item.tileType==='folder') && store.config.theme.showIconName || undefined"
+                :data-folder-id="item.tileType==='folder' ? item.folder.id : undefined"
+                :data-site-id="item.tileType==='site' ? item.id : undefined"
+                :data-insert="insertion?.id===item.id ? insertion.side : undefined"
+                :class="[{ 'is-resizing':flowResize?.id===item.id, 'merge-target': mergePreview===item.id, 'arrange-mode': isEditMode, 'canvas-tile': isCanvasLayout(group), 'canvas-arrange-mode': isCanvasLayout(group) && isEditMode, 'canvas-selected': isSelectedCanvasTile(group, item) }, densityItemClass]"
                 role="listitem"
-                :tabindex="isEditMode && isCanvasLayout(group) ? 0 : undefined"
+                :tabindex="isEditMode ? 0 : undefined"
                 :aria-label="getCanvasTileAriaLabel(group, item)"
                 :aria-roledescription="isEditMode && isCanvasLayout(group) ? '可移动卡片' : undefined"
                 @focusin="selectCanvasTile(group, item)"
-                @click.capture="selectCanvasTile(group, item)"
+                @click.capture="onCellClick($event,group,item)"
                 @keydown="(e:any) => handleCanvasTileKeydown(e, group, item)"
                 @pointerdown.capture="(e:any) => startCanvasGesture(e, group, item, 'move')"
             >
@@ -1529,32 +1549,47 @@ const confirmDelete = () => {
                   class="site-wrap relative w-full h-full min-w-0 min-h-0"
                   :class="isEditMode ? 'overflow-visible' : 'overflow-visible rounded-[18px]'"
               >
-                <TileHost
+                <FolderTile v-if="item.tileType==='folder'" :group="group" :folder="item.folder" :icon-limit="iconLimit(group)"
+                            :members="folderMembers(group).get(item.folder.id)" :editing="isEditMode"
+                            :size="getTileRenderPlacement(group,item)"
+                            @contextmenu="handleItemContextMenu($event,item,group)"/>
+                <TileHost v-else
                     :tile="item"
                     :isEditMode="isEditMode"
                     :density="store.config.theme.density"
-                    :cardSpanW="isCanvasLayout(group) ? getCanvasItemSize(item, getGroupMetrics(group)).w : Number(props.siteCardW || store.config.theme.siteCard?.w || 3)"
-                    :cardSpanH="isCanvasLayout(group) ? getCanvasItemSize(item, getGroupMetrics(group)).h : Number(props.siteCardH || store.config.theme.siteCard?.h || 1)"
+                    :siteFlow="!isCanvasLayout(group)"
                     :priority="group.id === activeGroupId ? 'high' : 'low'"
                     :showWidgetName="!!store.config.theme.showWidgetName"
                     :profile="getGroupMetrics(group).profile"
                     :gridCols="getGroupMetrics(group).cols"
                     :gridUnit="getGroupMetrics(group).unit"
+                    :icon-limit="iconLimit(group)"
+                    :gridRowHeight="isCanvasLayout(group) ? undefined : Math.max(getGroupMetrics(group).unit,minimumIconHeight)"
                     :gridGap="getGroupMetrics(group).gap"
+                    :gridRowGap="getGroupMetrics(group).rowGap"
                     :placement="getTileRenderPlacement(group, item)"
-                    @contextmenu="(e:any) => handleItemContextMenu(e, item, group.id)"
+                    @contextmenu="handleItemContextMenu($event,item,group)"
                     @site-pointerdown="(e:any) => handleSitePointerDown(e, item, group.id)"
                     @site-pointermove="(e:any) => handleSitePointerMove(e)"
                     @site-pointerup="(e:any) => handleSitePointerEnd(e)"
                     @site-pointercancel="(e:any) => handleSitePointerEnd(e)"
                     @site-pointerleave="(e:any) => handleSitePointerEnd(e)"
                     @site-click-capture="(e:any) => handleSiteClickCapture(e, item)"
-                    @recover-tile="emit('openWidgets')"
+                    @recover-tile="recover(item)"
+                    @delete-tile="askDelete(group.id, item.id)"
                 />
 
-                <!-- 删除按钮：主题适配 + neon/hover -->
+                <span v-if="mergePreview===item.id" class="merge-hint" role="status">
+                  <PhFolderSimplePlus :size="15" weight="fill"/>{{item.tileType==='folder' ? '松开移入文件夹' : '松开合并为文件夹'}}
+                </span>
                 <button
-                    v-if="isEditMode"
+                    v-if="isEditMode && item.tileType==='site'"
+                    class="move-btn ignore-drag" type="button"
+                    :aria-label="'移动 '+getItemTitle(item)" title="移入文件夹或分组"
+                    @click.stop="ui.folderDialog={groupId:group.id,siteId:item.id,mode:'move'}"
+                ><PhFolderSimplePlus size="16"/></button>
+                <button
+                    v-if="isEditMode && item.tileType!=='folder'"
                     class="delete-btn ignore-drag"
                     :title="`移除${getItemKindLabel(item)}：${getItemTitle(item)}`"
                     :aria-label="`移除${getItemKindLabel(item)}：${getItemTitle(item)}`"
@@ -1563,21 +1598,22 @@ const confirmDelete = () => {
                   <PhX size="12" weight="bold" aria-hidden="true"/>
                 </button>
 
-                <button
-                    v-if="isEditMode && isCanvasLayout(group)"
-                    type="button"
+                <button v-if="isEditMode" type="button"
                     class="canvas-resize-handle ignore-drag"
-                    title="拖动调整卡片尺寸"
-                    aria-label="拖动调整卡片尺寸"
-                    @pointerdown.stop="(e:any) => startCanvasGesture(e, group, item, 'resize')"
+                    title="拖动调整尺寸" @click.stop.prevent
+                    :aria-label="'调整'+getItemTitle(item)+'尺寸'"
+                    @pointerdown.stop.prevent="isCanvasLayout(group) ? startCanvasGesture($event,group,item,'resize')
+                        : startFlowResize($event,group,item,getTileRenderPlacement(group,item),getGroupMetrics(group), minimumIconHeight)"
                 >
                   <span aria-hidden="true">↘</span>
+                  <span v-if="flowResize?.id===item.id" class="resize-size">{{flowResize.w}} × {{flowResize.h}}</span>
                 </button>
               </div>
             </div>
 
+            <FolderTile v-if="isEditMode" class="ignore-drag" :group="group" :icon-limit="iconLimit(group)" editing/>
             <!-- 新增卡片 -->
-            <div :style="{ gridColumn: 'span 1', gridRow: 'span 1' }"
+            <div v-if="!modern && !isGroupEmpty(group)" :style="{ gridColumn: 'span 1', gridRow: 'span 1' }"
                  class="site-tile ignore-drag flex flex-col items-center justify-start">
               <AddCard
                   class="ignore-drag"
@@ -1593,7 +1629,8 @@ const confirmDelete = () => {
                   @keydown.space.prevent="openAddDialog(group.id)"
               />
             </div>
-          </VueDraggable>
+            </VueDraggable>
+          </div>
         </div>
       </template>
     </div>
@@ -1625,20 +1662,6 @@ const confirmDelete = () => {
       </button>
     </div>
 
-    <ConfirmDialog
-        :show="deleteDialogOpen"
-        title="移除这个项目？"
-        :message="['确认后会先从当前分组移除，', '你可以在通知中点击撤销恢复。']"
-        confirmText="移除"
-        cancelText="取消"
-        :danger="true"
-        @cancel="cancelDelete"
-        @confirm="confirmDelete"
-    >
-      <template #icon>
-        <PhTrash :size="32" weight="duotone" aria-hidden="true"/>
-      </template>
-    </ConfirmDialog>
   </div>
 </template>
 
@@ -1657,6 +1680,49 @@ const confirmDelete = () => {
 /* ---------------------------------
  * 编辑模式：网格容器（替代 bg-white/5 这类写死）
  * --------------------------------- */
+.group-settings{display:inline-flex;align-items:center;gap:6px;max-width:14em;padding:3px 5px;border-radius:7px}
+.group-settings:hover{background:var(--home-hover,#899aaa25)}
+.site-tile[data-insert]::before{position:absolute;content:"";width:3px;top:3px;bottom:4px;border-radius:2px;pointer-events:none;background:color-mix(in srgb,var(--accent-color),#fff 62%);box-shadow:0 0 0 1px var(--accent-color),0 1px 6px #07193355}
+.site-tile[data-insert=before]::before{left:calc(var(--grid-gap) / -2 - 1px)}
+.site-tile[data-insert=after]::before{right:calc(var(--grid-gap) / -2 - 1px)}
+.merge-target{z-index:20}
+.merge-target .site-wrap{border-radius:20px;outline:2px solid white;background:color-mix(in srgb,var(--accent-color) 25%,#fff5);box-shadow:0 0 0 5px color-mix(in srgb,var(--accent-color) 78%,transparent)}
+.merge-hint{pointer-events:none;position:absolute;left:50%;transform:translateX(-50%);bottom:calc(100% + 11px);white-space:nowrap;background:var(--settings-panel,#fff);box-shadow:0 4px 18px #06203638;color:var(--text-primary);font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:11px;animation:fadeIn .15s ease-out}
+.merge-hint svg{color:var(--accent-color)}
+.move-btn {
+  position:absolute;top:-6px;left:-6px;width:25px;height:25px;border-radius:50%;
+  display:grid;place-items:center;z-index:3;color:var(--text-primary);background:var(--settings-panel);
+  box-shadow:0 1px 6px #06162333;
+}
+.move-btn:hover {color:var(--accent-ink);background:var(--accent-color)}
+.group-section + .group-section {margin-top: clamp(32px, 4.5svh, 54px)}
+.preview-bounds {position:relative}
+.preview-bounds::after {
+  content:'';position:absolute;inset:-8px -5px;pointer-events:none;
+  border-inline:1px dashed color-mix(in srgb,var(--home-ink,var(--text-primary)) 42%,transparent);
+}
+.arrange-mode {cursor:grab}
+.arrange-mode .site-wrap :deep(:is(.widget-host-shell,.sandbox-host-shell,.declarative-host-shell)) {pointer-events:none}
+.arrange-mode.is-resizing {z-index:30}
+@media (hover:hover) and (pointer:fine) {
+  .arrange-mode:not(:hover,:focus-within,.is-resizing) :is(.delete-btn,.move-btn,.canvas-resize-handle) {
+    opacity:0;pointer-events:none;
+  }
+}
+.arrange-mode :is(.delete-btn,.move-btn,.canvas-resize-handle) {transition:opacity .12s,background-color .12s}
+.arrange-mode .canvas-resize-handle {
+  background:var(--settings-panel,#fff);color:var(--text-primary);border-radius:50%;
+  box-shadow:0 2px 7px #08152335;border:1px solid #80808038;
+  bottom:-4px;right:-4px;width:24px;height:24px;
+}
+.arrange-mode .canvas-resize-handle:hover,.arrange-mode.is-resizing .canvas-resize-handle {background:var(--accent-color);color:var(--accent-ink,#fff)}
+.arrange-mode .canvas-resize-handle>span:first-child {font-weight:600;font-size:16px}
+.arrange-mode[data-single-column] .canvas-resize-handle {bottom:var(--caption-height);right:-5px}
+.resize-size {position:absolute;right:32px;white-space:nowrap;padding:5px 9px;border-radius:8px;background:#162431eb;color:white}
+.wide-canvas {overflow-x: auto; overscroll-behavior-x: contain}
+.group-edit-title {flex-wrap: wrap}
+.group-edit-title > div {flex-wrap: wrap}
+.group-edit-title select option {color:var(--text-primary);background:var(--settings-panel,#fff)}
 .edit-grid-shell {
   background: rgba(var(--accent-color-rgb), 0.06);
   border: 1px dashed rgba(var(--accent-color-rgb), 0.22);
@@ -1665,7 +1731,7 @@ const confirmDelete = () => {
 }
 
 /* neon 模式时编辑容器轻微发光 */
-:global(.theme-neon) .edit-grid-shell {
+:global(.theme-neon .edit-grid-shell) {
   box-shadow: 0 0 22px rgba(var(--accent-color-rgb), 0.10);
   border-color: rgba(var(--accent-color-rgb), 0.28);
 }
@@ -1674,7 +1740,7 @@ const confirmDelete = () => {
  * 编辑模式：分组标题
  * --------------------------------- */
 .group-edit-title {
-  color: var(--accent-color);
+  color: var(--home-ink,var(--accent-color));
 }
 
 .group-edit-bar {
@@ -1704,7 +1770,6 @@ const confirmDelete = () => {
  * --------------------------------- */
 .site-tile {
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform;
   isolation: isolate;
 }
 
@@ -2004,25 +2069,6 @@ const confirmDelete = () => {
 }
 
 /* ---------------------------------
- * Widget overlay 名称 pill：主题适配（替代 bg-black/35 + text-white）
- * --------------------------------- */
-.widget-name-pill {
-  padding: 6px 10px;
-  border-radius: 10px;
-  font-size: 11px;
-  line-height: 1;
-  font-weight: 700;
-
-  /* 用 overlay 系统（light 是白雾，dark 是黑雾） */
-  background: rgba(var(--overlay-rgb), 0.25);
-  border: 1px solid rgba(var(--overlay-rgb), 0.18);
-  backdrop-filter: blur(10px) saturate(140%);
-  -webkit-backdrop-filter: blur(10px) saturate(140%);
-
-  color: var(--text-primary);
-}
-
-/* ---------------------------------
  * 删除按钮：主题适配 + hover 走危险色
  * --------------------------------- */
 .delete-btn {
@@ -2039,8 +2085,7 @@ const confirmDelete = () => {
   align-items: center;
   justify-content: center;
 
-  /* 默认：中性面板色 */
-  background: rgba(127, 127, 127, 0.22);
+  background: var(--settings-panel, #fff);
   border: 1px solid rgba(127, 127, 127, 0.28);
   color: var(--text-primary);
 
@@ -2053,11 +2098,12 @@ const confirmDelete = () => {
   background: rgba(239, 68, 68, 0.92); /* red-500 */
   border-color: rgba(239, 68, 68, 0.92);
   transform: scale(1.1);
+  color: #fff;
   box-shadow: 0 10px 22px rgba(239, 68, 68, 0.22);
 }
 
 /* neon 模式下：删除按钮 hover 更亮一点 */
-:global(.theme-neon) .delete-btn:hover {
+:global(.theme-neon .delete-btn:hover) {
   box-shadow: 0 10px 22px rgba(239, 68, 68, 0.24),
   0 0 16px rgba(239, 68, 68, 0.22);
 }

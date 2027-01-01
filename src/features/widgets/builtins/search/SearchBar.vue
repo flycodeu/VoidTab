@@ -1,449 +1,319 @@
 <script setup lang="ts">
-import {ref, computed, watch, defineAsyncComponent} from 'vue';
-import {useConfigStore} from '../../../../stores/useConfigStore';
-import {useHistoryStore} from '../../../../stores/useHistoryStore';
-import {onClickOutside} from '@vueuse/core';
+import {computed, defineAsyncComponent, nextTick, ref, watch} from 'vue';
+import {onClickOutside, useEventListener} from '@vueuse/core';
 import {
-  PhTrash, PhMagnifyingGlass, PhArrowRight,
-  PhSparkle, PhAppWindow, PhArrowSquareOut,
-  PhClockCounterClockwise
+  PhBookmarkSimple, PhCaretDown, PhCheck, PhClockCounterClockwise, PhGear,
+  PhGlobe, PhMagnifyingGlass, PhSparkle,
 } from '@phosphor-icons/vue';
-import {resolvePhosphorIcon} from '../../../../shared/icons/phosphorIconMap';
-import HomeIcon from '../../../../shared/icons/HomeIcon.vue';
-import {findLocalResults} from '../../../../core/search/searchUtils.ts';
+import {useConfigStore} from '../../../../stores/useConfigStore';
+import {useStateStore} from '../../../../stores/useStateStore';
+import {useHistoryStore} from '../../../../stores/useHistoryStore';
+import {findLocalResults} from '../../../../core/search/searchUtils';
+import {resolveSearch, searchKeyAction, type SearchAction} from '../../../../core/search/searchActions';
+import {availableTools, type ToolId} from '../../../../core/search/toolCatalog';
+import {useEscapeClose} from '../../../../shared/composables/useEscapeClose';
+import {toolIcons} from '../../../tools/toolIcons';
+import EngineIcon from './EngineIcon.vue';
 
-const AiChatPanel = defineAsyncComponent(() => import('../../../ai/components/AiChatPanel.vue'));
-const HistoryModal = defineAsyncComponent(() => import('./HistoryModal.vue'));
-
+const ToolHost = defineAsyncComponent(() => import('../../../tools/ToolHost.vue'));
+const props = defineProps<{activeGroupId?: string}>();
 const store = useConfigStore();
-const historyStore = useHistoryStore();
+const history = useHistoryStore();
+const root = ref<HTMLElement | null>(null);
+const input = ref<HTMLInputElement | null>(null);
+const list = ref<HTMLElement | null>(null);
+const engineButton = ref<HTMLButtonElement | null>(null);
+const text = ref('');
+const selection = ref(0);
+const panel = ref<'results' | 'engines' | null>(null);
+const dialog = ref<Exclude<ToolId, 'ai' | 'terminal'> | 'tools' | null>(null);
+const composing = ref(false);
 
-const searchText = ref('');
-const showEngineMenu = ref(false);
-const searchContainer = ref(null);
-
-// 控制状态
-const showSuggestions = ref(false);
-const showAiModal = ref(false);
-const showHistoryModal = ref(false);
-const aiQuery = ref('');
-const selectedIndex = ref(-1); // -1:输入框, 0:AI/跳转, 1+:本地结果
-
-const emit = defineEmits(['openSettings']);
-
-const isPrivacyCommand = (value: string) => store.isPrivacyEntryPhrase(value);
-
-const openPrivacyVault = () => {
-  window.dispatchEvent(new CustomEvent('voidtab:open-privacy-vault'));
-  closePanel();
+const engine = computed(() => store.config.searchEngines.find(eng => eng.id === store.config.currentEngineId)
+  ?? store.config.searchEngines[0]);
+const results = computed(() => resolveSearch(text.value, {
+  engines: store.config.searchEngines,
+  currentEngineId: store.config.currentEngineId,
+  preferences: store.config.theme,
+  isPrivate: store.isPrivacyEntryPhrase,
+  findSites: query => findLocalResults(store.config.layout, query, 6, props.activeGroupId),
+}));
+const expanded = computed(() => panel.value === 'results' && results.value.length > 0 && !composing.value);
+const selected = computed(() => expanded.value ? results.value[selection.value] : results.value[0]);
+const getIcon = (action: SearchAction) => {
+  switch (action.kind) {
+    case 'tool': return toolIcons[action.id];
+    case 'ai': return PhSparkle;
+    case 'goto': return action.site ? PhBookmarkSimple : PhGlobe;
+    case 'settings': return PhGear;
+    default: return PhMagnifyingGlass;
+  }
 };
 
-// 点击外部关闭
-onClickOutside(searchContainer, () => {
-  showEngineMenu.value = false;
-  showSuggestions.value = false;
-  selectedIndex.value = -1;
+const closeLists = () => {
+  panel.value = null;
+  selection.value = 0;
+};
+onClickOutside(root, closeLists);
+useEscapeClose(() => expanded.value || panel.value === 'engines', () => {
+  if (panel.value === 'engines') engineButton.value?.focus();
+  closeLists();
+});
+const showResults = () => {
+  panel.value = 'results';
+  selection.value = 0;
+};
+watch(text, () => {
+  if (text.value) showResults();
+  else closeLists();
+}, {flush: 'sync'});
+watch(results, () => { selection.value = 0; });
+watch([selection, results], () => {
+  if (expanded.value) list.value?.children[selection.value]?.scrollIntoView({block: 'nearest'});
+}, {flush: 'post'});
+
+const reset = () => {
+  text.value = '';
+  closeLists();
+  input.value?.blur();
+};
+const manageEngines = () => {
+  closeLists();
+  window.dispatchEvent(new CustomEvent('voidtab:open-settings', {detail: {tab: 'search'}}));
+};
+const chooseEngine = (id: string) => {
+  if (store.setCurrentEngine(id)) void store.saveConfig();
+  input.value?.focus();
+  showResults();
+};
+
+const openAi = (query = '') => {
+  if (query) void history.addLog('ai', query);
+  window.dispatchEvent(new CustomEvent('voidtab:open-ai', {detail: {query}}));
+};
+const openTool = (id: ToolId | 'tools') => {
+  reset();
+  if (id !== 'tools' && !availableTools(store.config.theme).some(tool => tool.id === id)) return;
+  dialog.value = null;
+  if (id === 'ai') openAi();
+  else if (id === 'terminal') window.dispatchEvent(new CustomEvent('voidtab:open-terminal'));
+  else dialog.value = id;
+};
+useEventListener(window, 'voidtab:open-tools', (event: Event) => {
+  openTool((event as CustomEvent<{id?: ToolId}>).detail?.id || 'tools');
 });
 
-// --- 1. 引擎图标逻辑 ---
-const engineIconErrors = ref<Record<string, boolean>>({});
-
-const isDirectIconSource = (value?: string) => {
-  const raw = String(value || '').trim();
-  return /^(https?:|data:|blob:|chrome-extension:|moz-extension:)/i.test(raw) || raw.startsWith('/');
-};
-
-const engineIconErrorKey = (engine: any) => `${engine?.id || 'engine'}::${engine?.icon || ''}`;
-
-const currentEngine = computed(() => {
-  return store.config.searchEngines.find((e: any) => e.id === store.config.currentEngineId);
-});
-
-const getEngineIconUrl = (engine: any) => {
-  const raw = String(engine?.icon || '').trim();
-  if (!raw || !isDirectIconSource(raw)) return '';
-  return engineIconErrors.value[engineIconErrorKey(engine)] ? '' : raw;
-};
-
-const getEngineIconComponent = (engine: any, fallback = 'Globe') => {
-  return engine ? resolvePhosphorIcon(engine.icon, fallback) : PhMagnifyingGlass;
-};
-
-const markEngineIconFailed = (engine: any) => {
-  if (!engine) return;
-  engineIconErrors.value = {
-    ...engineIconErrors.value,
-    [engineIconErrorKey(engine)]: true,
-  };
-};
-
-// --- 2. 智能建议 (AI / 跳转) ---
-const smartAction = computed(() => {
-  const text = searchText.value.trim();
-  if (!text) return null;
-  if (isPrivacyCommand(text)) return null;
-
-  // 简单判断是否为网址或特定关键词
-  const isUrl = /^(https?:\/\/|www\.)|(\.com|\.cn|\.net|\.org)$/i.test(text);
-  const isSiteKeyword = ['github', 'bilibili', 'google', 'baidu', 'youtube', 'bilibili'].includes(text.toLowerCase());
-
-  if (isUrl || isSiteKeyword) {
-    let url = text;
-    if (!/^https?:\/\//.test(url)) url = `https://${url}`;
-    if (isSiteKeyword && !text.includes('.')) url = `https://${text}.com`;
-
-    return {
-      type: 'goto',
-      label: `前往 ${url}`,
-      sub: '按 Enter 直接跳转',
-      url,
-      icon: PhArrowSquareOut,
-      color: 'text-blue-500'
-    };
-  }
-
-  return {
-    type: 'ai',
-    label: `AI 解答: ${text}`,
-    sub: '按 Enter 询问 AI 助手',
-
-    query: text,
-    icon: PhSparkle,
-    color: 'text-purple-500'
-  };
-});
-
-// --- 3. 本地搜索 ---
-const localResults = computed(() => {
-  if (!searchText.value) return [];
-  return findLocalResults(store.config.layout, searchText.value, 6);
-});
-
-watch(searchText, (val) => {
-  showSuggestions.value = !!val && !isPrivacyCommand(val);
-  selectedIndex.value = -1;
-});
-
-// --- 4. 键盘交互 ---
-const handleKeydown = (e: KeyboardEvent) => {
-  if (e.key === 'Enter' && isPrivacyCommand(searchText.value)) {
-    e.preventDefault();
-    openPrivacyVault();
+const run = (action = selected.value) => {
+  if (composing.value) return;
+  if (store.isPrivacyEntryPhrase(text.value)) {
+    reset();
+    window.dispatchEvent(new CustomEvent('voidtab:open-privacy-vault'));
     return;
   }
-  if (!showSuggestions.value) {
-    if (e.key === 'Enter') handleSearch();
+  if (!action) {
+    input.value?.focus();
     return;
   }
-
-  const totalItems = (smartAction.value ? 1 : 0) + localResults.value.length;
-
-  switch (e.key) {
-    case 'ArrowDown':
-      e.preventDefault();
-      selectedIndex.value = selectedIndex.value < totalItems - 1 ? selectedIndex.value + 1 : -1;
-      break;
-    case 'ArrowUp':
-      e.preventDefault();
-      selectedIndex.value = selectedIndex.value > -1 ? selectedIndex.value - 1 : totalItems - 1;
-      break;
-    case 'Enter':
-      e.preventDefault();
-      executeAction(selectedIndex.value);
-      break;
-    case 'Escape':
-      showSuggestions.value = false;
-      break;
+  if (action.kind === 'settings') {
+    manageEngines();
+    return;
   }
+  if (action.kind === 'tool') {
+    openTool(action.id);
+    return;
+  }
+  reset();
+  if (action.kind === 'ai') {
+    openAi(action.query);
+    return;
+  }
+  if (action.kind === 'search') void history.addLog('search', action.label, {engineId: action.engineId});
+  else {
+    if (action.site && store.config.theme.enableHistory) useStateStore().recordVisit(action.site.id);
+    void history.addLog('goto', action.url);
+  }
+  window.open(action.url, '_blank', 'noopener,noreferrer');
 };
 
-const executeAction = (index: number) => {
-  // -1: 默认引擎搜索
-  if (index === -1) {
-    handleSearch();
-    return;
-  }
-
-  // 0: Smart Action
-  if (index === 0 && smartAction.value) {
-    if (smartAction.value.type === 'goto') {
-      historyStore.addLog('goto', smartAction.value.url); //   记录跳转
-      window.open(smartAction.value.url, '_blank');
-    } else {
-      historyStore.addLog('ai', smartAction.value.query); //   记录提问
-      aiQuery.value = smartAction.value.query || '';
-      showAiModal.value = true;
-    }
-    closePanel();
-    return;
-  }
-
-  // 1+: Local Results
-  if (index > 0) {
-    const item = localResults.value[index - 1];
-    if (item) {
-      historyStore.addLog('goto', item.url);
-      window.open(item.url, '_blank');
-    }
-    closePanel();
+const handleKeydown = (event: KeyboardEvent) => {
+  const action = searchKeyAction(event, composing.value, results.value.length, expanded.value ? selection.value : null);
+  if (action === undefined) return;
+  event.preventDefault();
+  if (action === 'run') run();
+  else {
+    panel.value = 'results';
+    selection.value = action;
   }
 };
-
-const closePanel = () => {
-  showSuggestions.value = false;
-  searchText.value = '';
-  selectedIndex.value = -1;
+const toggleEngines = () => {
+  if (panel.value === 'engines') return closeLists();
+  panel.value = 'engines';
+  void nextTick(() => root.value?.querySelector<HTMLButtonElement>('.engine-list [aria-pressed="true"]')?.focus());
 };
-
-// --- 5. 普通搜索逻辑 (修复记录丢失) ---
-const handleSearch = () => {
-  if (!searchText.value) return;
-  if (isPrivacyCommand(searchText.value)) {
-    openPrivacyVault();
-    return;
-  }
-  const currentEngine = store.config.searchEngines.find((e: any) => e.id === store.config.currentEngineId);
-
-  //   核心修复：添加搜索记录
-  historyStore.addLog('search', searchText.value, {engineId: currentEngine?.id});
-
-  if (currentEngine) {
-    window.open(currentEngine.url + encodeURIComponent(searchText.value), '_blank');
-    searchText.value = '';
-    showSuggestions.value = false;
-  }
+const handleFocusOut = (event: FocusEvent) => {
+  if (!root.value?.contains(event.relatedTarget as Node | null)) closeLists();
 };
 </script>
 
 <template>
-  <div ref="searchContainer" class="relative w-[90%] md:w-full md:max-w-[680px] px-0 group z-30 mb-4 transition-all">
-
-    <div
-        class="search-shell flex items-center rounded-full px-2.5 py-1.5 transition-all border relative z-20"
-        :class="[
-        { 'effect-neon': store.config.theme.neonGlow },
-        showSuggestions ? 'is-open rounded-b-none border-b-transparent' : ''
-      ]"
-    >
-
-      <div class="relative shrink-0">
-        <button @click.stop="showEngineMenu = !showEngineMenu"
-                class="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors text-[var(--accent-color)] flex items-center justify-center">
-          <img
-              v-if="getEngineIconUrl(currentEngine)"
-              :src="getEngineIconUrl(currentEngine)"
-              class="w-5 h-5 object-contain"
-              alt=""
-              referrerpolicy="no-referrer"
-              @error="markEngineIconFailed(currentEngine)"
-          />
-          <component v-else :is="getEngineIconComponent(currentEngine, 'MagnifyingGlass')" size="20" weight="bold"/>
-        </button>
-
-        <transition name="scale">
-          <div v-if="showEngineMenu"
-               class="absolute top-14 left-0 w-48 bg-[var(--modal-bg)] backdrop-blur-2xl border border-[var(--modal-border)] rounded-2xl p-2 shadow-2xl flex flex-col gap-1 z-50 text-[var(--modal-text)]">
-            <div v-for="eng in store.config.searchEngines" :key="eng.id"
-                 class="flex items-center justify-between p-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer group/item transition-colors"
-                 @click="store.config.currentEngineId = eng.id; showEngineMenu = false">
-              <div class="flex items-center gap-2.5">
-                <img
-                    v-if="getEngineIconUrl(eng)"
-                    :src="getEngineIconUrl(eng)"
-                    class="w-[18px] h-[18px] object-contain rounded-sm"
-                    alt=""
-                    referrerpolicy="no-referrer"
-                    @error="markEngineIconFailed(eng)"
-                />
-                <component v-else :is="getEngineIconComponent(eng, 'Globe')" size="18"/>
-                <span class="text-sm font-medium">{{ eng.name }}</span>
-              </div>
-              <button v-if="store.config.searchEngines.length > 1" @click.stop="store.removeEngine(eng.id)"
-                      class="opacity-0 group-hover/item:opacity-100 hover:text-red-500 p-1 transition-opacity">
-                <PhTrash size="14"/>
-              </button>
-            </div>
-            <div class="h-[1px] bg-[var(--modal-border)] my-1"></div>
-            <button @click="emit('openSettings')"
-                    class="text-xs font-medium opacity-60 hover:opacity-100 text-center py-2 transition-opacity">添加引擎...
-            </button>
-          </div>
-        </transition>
-      </div>
-
-      <div class="h-6 w-[1px] bg-current opacity-20 mx-2 shrink-0"></div>
-
-      <input
-          v-model="searchText"
-          @keydown="handleKeydown"
-          type="text"
-          placeholder="开始搜索..."
-          class="flex-1 min-w-0 h-10 bg-transparent text-lg font-medium px-2 outline-none placeholder-gray-500 dark:placeholder-gray-400 text-[var(--text-primary)]"
-          autofocus
-      />
-
-      <div class="flex items-center gap-1">
-        <button v-if="store.config.theme.enableHistory"
-                @click="showHistoryModal = true"
-                class="group/hist p-2.5 rounded-full hover:bg-white/10 text-[var(--text-primary)] opacity-60 hover:opacity-100 transition relative"
-                title="查看历史记录">
-          <PhClockCounterClockwise size="20" weight="bold"/>
-          <span
-              class="absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-1 bg-black/80 text-white text-[10px] rounded opacity-0 group-hover/hist:opacity-100 transition pointer-events-none whitespace-nowrap">历史记录</span>
-        </button>
-
-        <button
-            @click="handleSearch"
-            class="p-2.5 rounded-full hover:bg-[var(--accent-color)] hover:text-white text-[var(--text-primary)] transition-all active:scale-95 shrink-0 ml-1"
-            title="搜索"
-        >
-          <PhMagnifyingGlass v-if="!searchText" size="20" weight="bold" class="opacity-70"/>
-          <PhArrowRight v-else size="20" weight="bold"/>
-        </button>
-      </div>
-
+  <div ref="root" class="search-box" :class="{'is-classic': store.config.theme.homeStyle !== 'modern'}"
+       @focusout="handleFocusOut" @click.stop @contextmenu.stop>
+    <div class="search-shell" :class="{'effect-neon': store.config.theme.neonGlow}">
+      <button ref="engineButton" type="button" class="engine" aria-label="切换搜索引擎"
+              :aria-expanded="panel === 'engines'" aria-controls="engine-list"
+              :title="engine ? '当前引擎 ' + engine.name + '，点击切换' : '设置搜索引擎'" @click="toggleEngines">
+        <EngineIcon :engine="engine"/>
+        <PhCaretDown :size="13"/>
+      </button>
+      <div class="separator"></div>
+      <input ref="input" type="text" v-model="text" :data-home-search="composing ? undefined : ''"
+             autocomplete="off" spellcheck="false" enterkeyhint="search"
+             role="combobox" aria-autocomplete="list" aria-label="搜索网页、站点或工具" placeholder="搜索网页、站点或工具"
+             :aria-expanded="expanded" aria-controls="search-results"
+             :aria-activedescendant="expanded ? 'search-result-' + selection : undefined"
+             autofocus @focus="showResults" @keydown="handleKeydown"
+             @compositionstart="composing = true" @compositionend="composing = false"/>
+      <button type="button" class="submit" aria-label="执行搜索" title="执行搜索" @click="run()">
+        <PhMagnifyingGlass :size="23"/>
+      </button>
     </div>
 
-    <transition name="slide">
-      <div v-if="showSuggestions"
-           class="search-suggestions absolute top-full left-0 w-full mt-0 pt-2
-                  bg-white/90 dark:bg-[#1e1e1e]/95 backdrop-blur-xl
-                  border border-t-0 rounded-b-3xl shadow-2xl
-                  overflow-hidden z-10 flex flex-col text-[var(--text-primary)]">
+    <div v-if="panel === 'engines'" id="engine-list" class="engine-list" data-wheel-lock="true">
+      <button v-for="item in store.config.searchEngines" :key="item.id" type="button" class="option"
+              :aria-pressed="engine?.id === item.id" @click="chooseEngine(item.id)">
+        <EngineIcon :engine="item"/>
+        <span>{{ item.name }}</span>
+        <PhCheck v-if="engine?.id === item.id" class="ml-auto" :size="17" weight="bold"/>
+      </button>
+      <div class="line"></div>
+      <button type="button" class="option" @click="manageEngines"><PhGear :size="20"/>管理搜索引擎</button>
+      <button v-if="store.config.theme.enableHistory" type="button" class="option" @click="openTool('history')">
+        <PhClockCounterClockwise :size="20"/>历史记录
+      </button>
+    </div>
 
-        <div v-if="smartAction"
-             @click="executeAction(0)"
-             class="px-4 py-3 mx-2 mt-1 rounded-xl cursor-pointer flex items-center gap-3 transition-colors border border-transparent"
-             :class="selectedIndex === 0 ? 'bg-black/5 dark:bg-white/10 border-black/5' : 'hover:bg-black/5 dark:hover:bg-white/5'">
-
-          <div class="w-10 h-10 rounded-lg flex items-center justify-center bg-white/50 dark:bg-black/20 shrink-0">
-            <component :is="smartAction.icon" size="22" weight="duotone" :class="smartAction.color"/>
-          </div>
-
-          <div class="flex-1 min-w-0">
-            <div class="text-sm font-bold truncate">{{ smartAction.label }}</div>
-            <div class="text-xs opacity-50 truncate">{{ smartAction.sub }}</div>
-          </div>
-
-          <PhArrowRight v-if="selectedIndex === 0" size="16" class="opacity-50 animate-pulse"/>
-        </div>
-
-        <div v-if="smartAction && localResults.length > 0" class="h-[1px] bg-black/5 dark:bg-white/5 mx-4 my-2"></div>
-
-        <div v-if="localResults.length > 0" class="pb-2">
-          <div class="text-[10px] font-bold opacity-40 px-6 mb-1 uppercase tracking-wider">Local Results</div>
-
-          <div class="flex flex-col gap-1 px-2">
-            <div v-for="(item, idx) in localResults" :key="item.id"
-                 @click="executeAction(idx + 1)"
-                 class="flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors border-l-2 border-transparent"
-                 :class="selectedIndex === (idx + 1) ? 'bg-black/5 dark:bg-white/10 border-[var(--accent-color)]' : 'hover:bg-black/5 dark:hover:bg-white/5'">
-
-              <div
-                  class="w-6 h-6 rounded bg-black/10 dark:bg-white/10 flex items-center justify-center shrink-0 overflow-hidden">
-                <HomeIcon
-                    v-if="item.url"
-                    :item="item"
-                    class="w-full h-full"
-                />
-                <PhAppWindow v-else size="14" class="opacity-70"/>
-              </div>
-
-              <div class="flex-1 min-w-0">
-                <div class="text-sm font-medium truncate">{{ item.title }}</div>
-                <div class="text-[10px] opacity-40 truncate">{{ item.groupName }} · {{ item.url }}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="px-4 py-2 bg-black/5 dark:bg-black/20 text-[10px] text-center opacity-40">
-          使用 ↑ ↓ 选择，Enter 确认
-        </div>
-      </div>
-    </transition>
-
-    <Teleport to="body">
-      <AiChatPanel
-          v-if="showAiModal"
-          :is-open="showAiModal"
-          :initial-query="aiQuery"
-          @close="showAiModal = false"
-      />
-      <HistoryModal
-          v-if="showHistoryModal"
-          :show="showHistoryModal"
-          @close="showHistoryModal = false"
-      />
-    </Teleport>
-
-
+    <div v-if="expanded" ref="list" id="search-results" class="search-suggestions" role="listbox"
+         data-wheel-lock="true" aria-label="搜索建议">
+      <button v-for="(item, index) in results" :key="index" type="button" role="option" tabindex="-1"
+              :id="'search-result-' + index" class="result" :aria-selected="selection === index"
+              :title="item.kind === 'goto' ? item.url : item.label" @mousedown.prevent @click="run(item)">
+        <component :is="getIcon(item)" :size="20" aria-hidden="true"/>
+        <span>{{ item.label }}</span>
+        <small>{{ item.hint }}</small>
+      </button>
+    </div>
   </div>
+  <ToolHost v-if="dialog" :id="dialog" :active-group-id="activeGroupId" @open="openTool" @close="dialog = null"/>
 </template>
 
 <style scoped>
-.scale-enter-active, .scale-leave-active {
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+.search-box {
+  width: min(100%, 660px);
+  position: relative;
+  z-index: 3;
+  color: #142a32;
+  --search-background: #fcfffff2;
+  --search-popup: #fff;
+  --search-active: #e7eff0;
+  --search-hover: #f5f8f9;
+  --search-muted: #596e77;
+  --search-accent: #085957;
+  --search-icon: #334f5f;
+  --search-separator: #d4dfe2;
+  --search-hint: #627682;
 }
-
-.scale-enter-from, .scale-leave-to {
-  opacity: 0;
-  transform: scale(0.95);
+.search-box.is-classic {width: min(100%, 680px); margin-bottom: 16px}
+html.dark .search-box.is-classic,
+html.dark .modern-home:not([data-background=mist]) .search-box,
+.modern-home[data-background=ink] .search-box {
+  color: #f4f7f8;
+  --search-background: #17252ef2;
+  --search-popup: #17252e;
+  --search-active: #2b424d;
+  --search-hover: #233640;
+  --search-muted: #b4c6ce;
+  --search-accent: #94e3de;
+  --search-icon: #c7dbe2;
+  --search-separator: #445c68;
+  --search-hint: #b5c6cf;
 }
-
-.slide-enter-active, .slide-leave-active {
-  transition: all 0.2s ease-out;
+.modern-home[data-background=ink] .search-box {
+  --search-background: rgb(240 250 255 / 12%);
+  --search-popup: #1c304b;
+  --search-icon: #eff7ff;
+  --search-hint: #cbd9ec;
+  --search-separator: #ffffff38;
 }
-
-.slide-enter-from, .slide-leave-to {
-  opacity: 0;
-  transform: translateY(-5px);
-}
-
-.effect-neon {
-  box-shadow: 0 0 10px var(--accent-color), inset 0 0 5px rgba(255, 255, 255, 0.1);
-  border-color: var(--accent-color);
-}
-
+.search-shell, .engine, .submit, .option, .result {display: flex; align-items: center}
 .search-shell {
-  border-color: rgba(255, 255, 255, 0.18);
-  background: rgba(var(--sidebar-surface-rgb), 0.72);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
-  box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.2) inset,
-      0 10px 30px rgba(0, 0, 0, 0.1);
+  height: 50px;
+  padding: 0 10px 0 13px;
+  background: var(--search-background);
+  border-radius: 25px;
+  box-shadow: 0 4px 22px #0617201c, 0 1px 3px #0617200a;
+  transition: background .18s, box-shadow .18s;
 }
-
-html.light .search-shell {
-  border-color: rgba(0, 0, 0, 0.08);
-  background: rgba(255, 255, 255, 0.78);
-  box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.6) inset,
-      0 8px 24px rgba(0, 0, 0, 0.05);
+.search-shell.effect-neon {box-shadow: 0 0 10px var(--accent-color)}
+.search-shell:focus-within {
+  background: var(--search-popup);
+  box-shadow: 0 8px 30px #04172229, 0 0 0 3px #ffffff2b;
 }
-
-.search-shell:hover,
-.search-shell:focus-within,
-.search-shell.is-open {
-  border-color: color-mix(in srgb, var(--accent-color) 45%, var(--text-primary) 15%);
-  box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.24) inset,
-      0 0 0 3px rgba(var(--accent-color-rgb), 0.12),
-      0 16px 40px rgba(0, 0, 0, 0.14);
+.search-shell input {
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  padding: 0 17px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 16px;
+  letter-spacing: .15px;
+  color: inherit;
 }
-
-.search-suggestions {
-  border-color: color-mix(in srgb, var(--accent-color) 25%, var(--text-primary) 12%);
-  background: rgba(var(--sidebar-surface-rgb), 0.88);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.20);
+.search-shell input::placeholder {font-size: 15px; color: var(--search-hint)}
+.engine, .submit {height: 40px; justify-content: center; color: var(--search-icon); flex: none}
+.engine {gap: 8px; padding: 0 10px; font-size: 23px; border-radius: 22px; color: var(--search-hint)}
+.separator {height: 21px; margin-left: 5px; border-right: 1px solid var(--search-separator)}
+.submit {border-radius: 50%; width: 40px; margin-right: 3px}
+.search-suggestions, .engine-list {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  max-height: min(44svh, 365px);
+  padding: 8px;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  background: var(--search-popup);
+  border-radius: 20px;
+  box-shadow: 0 10px 40px #00182233, 0 2px 6px #00182214;
 }
-
-html.light .search-suggestions {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(0, 0, 0, 0.08);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.1);
+.engine-list {width: min(100%, 208px); right: auto}
+.line {height: 1px; background: var(--search-separator); margin: 4px 10px}
+.option, .result {
+  width: 100%;
+  gap: 12px;
+  border-radius: 12px;
+  text-align: left;
+  padding: 11px 13px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.option .engine-icon {font-size: 20px}
+.option > svg, .result > svg {flex: none}
+.result span, .result small, .option span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.result small {margin-left: auto; max-width: 46%; flex: none; color: var(--search-muted); font-size: 12px}
+.submit:hover, .engine:hover, .option:hover, .result[aria-selected=true] {background: var(--search-active)}
+.result[aria-selected=true] {color: var(--search-accent)}
+.result[aria-selected=true]::after {content: '↵'; line-height: 1; font-size: 17px}
+.result[aria-selected=false]:hover {background: var(--search-hover)}
+@media (max-width: 620px) {
+  .search-shell {height: 46px; padding: 0 5px}
+  .engine {gap: 5px}
+  .separator {margin-left: 0}
+  .search-shell input {padding: 0 10px}
+  .search-shell input::placeholder {font-size: 14px}
+  .result {gap: 8px; padding: 11px 8px}
 }
 </style>

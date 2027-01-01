@@ -5,7 +5,7 @@ import { useConfigStore } from '../../stores/useConfigStore';
 
 const store = useConfigStore();
 
-const logoUrl = computed(() => (store.config.theme as any).customLogoUrl || '');
+const logoUrl = computed(() => store.config.theme.customLogoUrl || '');
 </script>
 
 <template>

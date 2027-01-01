@@ -471,7 +471,7 @@ watch(() => props.isOpen, async (val) => {
     // 3. 调用你原本写好的发送函数
     await sendMessage();
   }
-});
+}, {immediate: true});
 </script>
 
 <template>

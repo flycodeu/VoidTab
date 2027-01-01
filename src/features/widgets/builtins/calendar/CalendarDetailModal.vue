@@ -241,9 +241,8 @@ const detail = computed(() => {
 // ===== 交互 =====
 const changeMonth = (delta: number) => {
   transitionName.value = delta > 0 ? 'slide-up' : 'slide-down';
-  const d = new Date(panelDate.value);
-  d.setMonth(d.getMonth() + delta);
-  panelDate.value = d;
+  const current = panelDate.value;
+  panelDate.value = new Date(current.getFullYear(), current.getMonth() + delta, 1);
 };
 
 const selectDay = (item: any) => {
@@ -253,6 +252,8 @@ const selectDay = (item: any) => {
 };
 
 const handleWheel = (e: WheelEvent) => {
+  if (window.matchMedia('(max-width: 899px), (max-height: 519px)').matches) return;
+  e.preventDefault();
   const now = Date.now();
   if (now - lastWheelTime.value < 250) return;
   if (e.deltaY === 0) return;
@@ -264,20 +265,17 @@ const handleWheel = (e: WheelEvent) => {
 
 <template>
   <Transition name="fade">
-    <div v-if="show" class="fixed inset-0 z-[99999] flex items-center justify-center p-4">
+    <div v-if="show" data-modal="1" class="fixed inset-0 z-[99999] flex items-center justify-center p-3 md:p-4">
       <div class="cal-overlay absolute inset-0 cursor-default" @click="emit('close')"></div>
 
       <div
           ref="modalRef"
-          class="cal-modal relative rounded-2xl flex overflow-hidden
-         w-[92vw] h-[88vh]
-         max-w-[1180px] max-h-[760px]
-         min-w-[980px] min-h-[640px]"
-          @wheel.prevent.stop="handleWheel"
+          class="cal-modal relative rounded-2xl flex overflow-hidden w-[92vw] h-[88dvh] max-w-[1180px] max-h-[760px]"
+          @wheel.stop
       >
 
         <!-- 右上角按钮：全屏 + 关闭 -->
-        <div class="absolute top-4 right-4 z-50 flex items-center gap-2">
+        <div class="cal-controls absolute top-4 right-4 z-50 flex items-center gap-2">
           <button class="cal-roundbtn" @click="toggleFullscreen" title="全屏/退出全屏">
             <component :is="isFullscreen ? PhArrowsIn : PhArrowsOut" size="18"/>
           </button>
@@ -287,10 +285,10 @@ const handleWheel = (e: WheelEvent) => {
         </div>
 
         <!-- 左侧：日历 -->
-        <div class="cal-left flex-1 p-8 flex flex-col relative h-full">
-          <div class="flex items-center gap-4 mb-6 relative z-10">
+        <div class="cal-left flex-1 p-8 flex flex-col relative h-full" @wheel.stop="handleWheel">
+          <div class="cal-toolbar flex items-center gap-4 mb-6 relative z-10">
             <div class="cal-monthbar flex items-center rounded-lg p-1">
-              <button class="cal-iconbtn p-1 rounded active:scale-95" @click="changeMonth(-1)">
+              <button class="cal-iconbtn p-1 rounded active:scale-95" aria-label="上个月" @click="changeMonth(-1)">
                 <PhCaretLeft/>
               </button>
 
@@ -298,7 +296,7 @@ const handleWheel = (e: WheelEvent) => {
                 {{ panelDate.getFullYear() }}年 {{ panelDate.getMonth() + 1 }}月
               </span>
 
-              <button class="cal-iconbtn p-1 rounded active:scale-95" @click="changeMonth(1)">
+              <button class="cal-iconbtn p-1 rounded active:scale-95" aria-label="下个月" @click="changeMonth(1)">
                 <PhCaretRight/>
               </button>
             </div>
@@ -319,10 +317,13 @@ const handleWheel = (e: WheelEvent) => {
 
           <div class="flex-1 relative overflow-hidden">
             <Transition :name="transitionName">
-              <div :key="panelDate.toISOString()" class="grid grid-cols-7 gap-2 absolute inset-0 w-full h-full">
-                <div
+              <div :key="panelDate.toISOString()" class="cal-days grid grid-cols-7 grid-rows-6 gap-2 absolute inset-0 w-full h-full">
+                <button
                     v-for="item in calendarDays"
                     :key="item.solar.toYmd()"
+                    :aria-label="item.solar.toYmd() + ' ' + item.subText"
+                    :aria-pressed="item.isSelected"
+                    type="button"
                     class="cal-day"
                     :class="{
                     'is-selected': item.isSelected,
@@ -348,7 +349,7 @@ const handleWheel = (e: WheelEvent) => {
 
                   <div v-if="item.isRest" class="cal-badge rest">休</div>
                   <div v-if="item.isWork" class="cal-badge work">班</div>
-                </div>
+                </button>
               </div>
             </Transition>
           </div>
@@ -359,7 +360,7 @@ const handleWheel = (e: WheelEvent) => {
           <!-- 顶部日期 + 小方块 -->
           <div class="text-center pt-10 pb-4">
             <div class="text-sm cal-right-top mb-3">
-              {{ detail.ymd }} {{ detail.week }}
+              {{ detail.ymd }} 星期{{ detail.week }}
             </div>
 
             <!--   小尺寸日期方块（不再巨大占满） -->
@@ -395,7 +396,6 @@ const handleWheel = (e: WheelEvent) => {
               <div class="tag tag-pink">星座</div>
               <div class="info-val">
                 {{ detail.xingZuo || '-' }}
-                <span class="cap-pill" v-if="detail.xingZuo">♑</span>
               </div>
             </div>
 
@@ -509,6 +509,9 @@ const handleWheel = (e: WheelEvent) => {
 
 .cal-right {
   background: var(--settings-panel);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 /* Month bar / Buttons */
@@ -630,6 +633,10 @@ const handleWheel = (e: WheelEvent) => {
 
 .cal-day-sub {
   color: var(--settings-text-secondary);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cal-day-sub.is-festival {
@@ -660,6 +667,28 @@ const handleWheel = (e: WheelEvent) => {
 .cal-badge.work {
   background: rgba(0, 0, 0, 0.08);
   color: rgba(70, 70, 70, 0.9);
+}
+
+@media (max-width: 1050px), (max-height: 665px) {
+  .cal-left {padding: 18px}
+  .cal-days {gap: 4px}
+  .cal-badge {top: 1px; right: 1px; font-size: 9px; padding: 0 2px}
+  .today-badge {display: none}
+  .today-dot {left: 3px; top: 3px; width: 4px; height: 4px}
+  .cal-day-num {font-size: 16px; line-height: 1.35}
+}
+@media (max-width: 899px), (max-height: 519px) {
+  .cal-modal {flex-direction: column; overflow-y: auto; overscroll-behavior: contain; width: min(100%, 620px); scrollbar-width: thin}
+  .cal-left {flex: none; height: clamp(430px, 55dvh, 500px); padding: 12px; border: none}
+  .cal-controls {top: 12px; right: 12px; gap: 4px}
+  .cal-toolbar {margin: 0 74px 4px 0; flex-wrap: wrap; gap: 6px}
+  .cal-monthbar span {padding: 0 6px; font-size: 14px; width: auto}
+  .cal-todaybtn {padding: 5px 9px}
+  .cal-day {min-width: 0; border-radius: 8px}
+  .cal-right {flex: none; width: 100%; padding: 16px 20px; overflow: visible}
+  .cal-right > div:first-child {padding: 0}
+  .cal-right .mini-day-wrap {display: none}
+  .cal-right .info-row {flex-wrap: wrap}
 }
 
 :global(html.dark) .cal-badge.work {
@@ -796,16 +825,6 @@ const handleWheel = (e: WheelEvent) => {
 .info-val {
   flex: 1 1 auto;
   min-width: 0;
-  color: var(--settings-text);
-}
-
-.cap-pill {
-  display: inline-flex;
-  margin-left: 8px;
-  font-size: 12px;
-  padding: 2px 6px;
-  border-radius: 8px;
-  background: rgba(107, 114, 128, 0.18);
   color: var(--settings-text);
 }
 

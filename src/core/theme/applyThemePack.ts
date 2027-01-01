@@ -5,6 +5,7 @@ import type { ThemePackPreset } from './themePackPresets';
 
 // Fields that a theme pack is NEVER allowed to touch.
 const PRESERVED_KEYS = new Set([
+    'homeStyle', 'centerNav', 'homeBackground', 'folderGrid', 'folderLabel',
     'wallpaper',
     'wallpaperType',
     'customLogoUrl',
@@ -12,6 +13,7 @@ const PRESERVED_KEYS = new Set([
     'showSidebar',
     'showTime',
     'gridMaxWidth',
+    'flowGrid',
     'iconSize',
     'radius',
     'gap',
@@ -23,6 +25,7 @@ const PRESERVED_KEYS = new Set([
     'showAllGroupsInMain',
     'siteCard',
     'showLogoText',
+    'showSidebarTitle',
     'customLogoText',
     'showGroupCount',
     'enableHistory',

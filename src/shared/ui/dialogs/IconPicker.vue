@@ -31,7 +31,7 @@ const getIconComp = (name: string) => {
 
 <template>
   <div class="flex flex-col h-full gap-3 overflow-hidden" role="group" :aria-labelledby="pickerLabelId">
-    <span :id="pickerLabelId" class="sr-only">选择分类图标</span>
+    <span :id="pickerLabelId" class="sr-only">选择分组图标</span>
 
     <div class="flex-shrink-0 relative group pt-1">
       <div class="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] mt-0.5 pointer-events-none">
@@ -42,7 +42,7 @@ const getIconComp = (name: string) => {
           v-model="searchQuery"
           type="text"
           placeholder="搜索图标..."
-          aria-label="搜索分类图标"
+          aria-label="搜索分组图标"
           :aria-controls="iconResultsId"
           autocomplete="off"
           class="w-full bg-black/5 dark:bg-white/5 border border-transparent focus:border-[var(--accent-color)] rounded-xl py-2.5 pl-9 pr-3 text-xs outline-none transition-all placeholder:text-[var(--text-tertiary)]"

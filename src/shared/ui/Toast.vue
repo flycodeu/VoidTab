@@ -1,320 +1,141 @@
 <script setup lang="ts">
-import { useToast, type ToastMessage } from '../composables/useToast'
-import { PhCheckCircle, PhWarning, PhInfo, PhX, PhXCircle } from '@phosphor-icons/vue'
+import {reactive} from 'vue';
+import {PhArrowCounterClockwise, PhCheckCircle, PhInfo, PhWarning, PhX, PhXCircle} from '@phosphor-icons/vue';
+import {useToast, type ToastMessage} from '../composables/useToast';
 
-const { toasts, remove, pause, resume, error: showError } = useToast()
+const {toasts, remove, pause, resume, error: showError} = useToast();
+const pending = reactive(new Set<string>());
+const icons = {success: PhCheckCircle, error: PhXCircle, warning: PhWarning, info: PhInfo};
+const labels = {success: '成功', error: '错误', warning: '提醒', info: '通知'};
 
-function onMouseEnter(toast: ToastMessage) {
-  pause(toast.id)
-}
-
-function onMouseLeave(toast: ToastMessage) {
-  resume(toast.id)
-}
-
-// Toast 图标映射
-const iconMap = {
-  success: PhCheckCircle,
-  error: PhXCircle,
-  warning: PhWarning,
-  info: PhInfo
-}
-
-// Toast 颜色映射
-const colorMap = {
-  success: 'bg-green-500',
-  error: 'bg-red-500',
-  warning: 'bg-yellow-500',
-  info: 'bg-blue-500'
-}
-
-const typeLabelMap = {
-  success: '成功',
-  error: '错误',
-  warning: '提醒',
-  info: '通知'
-}
-
-function getToastRole(toast: ToastMessage) {
-  return toast.type === 'error' ? 'alert' : 'status'
-}
-
-function getAriaLive(toast: ToastMessage) {
-  return toast.type === 'error' ? 'assertive' : 'polite'
+function resumeIfIdle(event: Event, id: string) {
+  const row = event.currentTarget as HTMLElement;
+  const focus = (event as FocusEvent).relatedTarget;
+  if (pending.has(id) || row.matches(':hover') || (focus instanceof Node && row.contains(focus))) return;
+  if (event.type === 'mouseleave' && row.matches(':focus-within')) return;
+  resume(id);
 }
 
 async function runAction(toast: ToastMessage) {
+  if (pending.has(toast.id)) return;
+  pending.add(toast.id);
+  pause(toast.id);
   try {
-    await toast.action?.handler()
+    await toast.action?.handler();
   } catch {
-    showError('操作失败，请重试。')
+    showError('操作失败，请重试。');
   } finally {
-    remove(toast.id, 'action')
+    pending.delete(toast.id);
+    remove(toast.id, 'action');
   }
 }
 </script>
 
 <template>
-  <div class="toast-container" aria-label="通知消息">
-    <TransitionGroup name="toast" tag="div">
-      <div
-        v-for="toast in toasts"
-        :key="toast.id"
-        class="toast-item"
-        :class="[`toast-${toast.type}`, { 'toast-paused': toast.paused }]"
-        :role="getToastRole(toast)"
-        :aria-live="getAriaLive(toast)"
-        aria-atomic="true"
-        @mouseenter="onMouseEnter(toast)"
-        @mouseleave="onMouseLeave(toast)"
-        @focusin="onMouseEnter(toast)"
-        @focusout="onMouseLeave(toast)"
-      >
-        <!-- 图标 -->
-        <div class="toast-icon" :class="colorMap[toast.type]" aria-hidden="true">
-          <component :is="iconMap[toast.type]" :size="20" weight="fill" class="text-white" />
-        </div>
-
-        <!-- 内容 -->
-        <div class="toast-content">
-          <p class="toast-message">
-            <span class="sr-only">{{ typeLabelMap[toast.type] }}：</span>{{ toast.message }}
-          </p>
-
-          <!-- 操作按钮 -->
-          <button
-            v-if="toast.action"
-            @click="runAction(toast)"
-            class="toast-action"
-            :aria-label="`${toast.action.label}：${toast.message}`"
-          >
-            {{ toast.action.label }}
-          </button>
-        </div>
-
-        <!-- 关闭按钮 -->
-        <button
-          @click="remove(toast.id)"
-          class="toast-close"
-          :aria-label="`关闭提示：${toast.message}`"
-        >
-          <PhX :size="16" weight="bold" aria-hidden="true" />
-        </button>
-
-        <!-- 进度条（仅非持久化 Toast） -->
-        <div
-          v-if="toast.duration && toast.duration > 0"
-          class="toast-progress"
-          :class="colorMap[toast.type]"
-          :style="{ animationDuration: `${toast.duration}ms` }"
-          aria-hidden="true"
-        />
-      </div>
-    </TransitionGroup>
-  </div>
+  <TransitionGroup name="toast" tag="div" class="toast-container" aria-label="通知消息">
+    <div v-for="toast in toasts" :key="toast.id"
+         class="toast-item" :class="[toast.type, {paused: toast.paused}]"
+         :role="toast.type === 'error' ? 'alert' : 'status'"
+         :aria-live="toast.type === 'error' ? 'assertive' : 'polite'" aria-atomic="true"
+         @mouseenter="pause(toast.id)" @mouseleave="resumeIfIdle($event, toast.id)"
+         @focusin="pause(toast.id)" @focusout="resumeIfIdle($event, toast.id)">
+      <component :is="icons[toast.type]" class="symbol" :size="19" weight="duotone" aria-hidden="true"/>
+      <p :title="toast.message"><span class="sr-only">{{ labels[toast.type] }}，</span>{{ toast.message }}</p>
+      <button v-if="toast.action" type="button" class="toast-action" :disabled="pending.has(toast.id)"
+              :aria-label="toast.action.label + '，' + toast.message" @click="runAction(toast)">
+        <PhArrowCounterClockwise v-if="toast.action.label === '撤销'" :size="15" weight="bold"/>
+        {{ toast.action.label }}
+      </button>
+      <button type="button" class="toast-close" aria-label="关闭通知" @click="remove(toast.id)">
+        <PhX :size="14" weight="bold"/>
+      </button>
+      <div v-if="toast.action && toast.duration && toast.duration > 0"
+           class="progress" :style="{animationDuration: toast.duration + 'ms'}" aria-hidden="true"/>
+    </div>
+  </TransitionGroup>
 </template>
 
 <style scoped>
 .toast-container {
   position: fixed;
-  top: 1rem;
-  right: 1rem;
-  z-index: 9999;
+  z-index: 100004;
+  inset-inline: 10px;
+  bottom: calc(24px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  align-items: center;
+  gap: 8px;
   pointer-events: none;
 }
-
 .toast-item {
+  --tone: var(--accent-color);
   position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-  min-width: 320px;
-  max-width: 420px;
-  padding: 1rem;
-  background: white;
-  border-radius: 12px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: min(100%, 480px);
+  min-height: 48px;
+  padding: 9px 10px 9px 15px;
+  background: var(--settings-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--settings-border);
+  border-radius: 14px;
+  box-shadow: 0 7px 30px #09172625, 0 1px 5px #0b16371a;
   pointer-events: auto;
   overflow: hidden;
-  transition: all 0.2s;
 }
-
-.dark .toast-item {
-  background: #2a2a2c;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
-}
-
-.toast-item:hover {
-  transform: translateX(-4px);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2);
-}
-
-.toast-icon {
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-}
-
-.toast-content {
-  flex: 1;
+.success { --tone: #0ea679; }
+.warning { --tone: #cf8720; }
+.error { --tone: #ef465b; }
+.symbol { flex: none; color: var(--tone); }
+p {
+  font-size: 13px;
+  line-height: 1.55;
   min-width: 0;
+  overflow-wrap: anywhere;
+  max-height: 28dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-
-.toast-message {
-  font-size: 0.875rem;
-  line-height: 1.5;
-  color: #1f2937;
-  margin: 0;
-  word-wrap: break-word;
-}
-
-.dark .toast-message {
-  color: #f3f4f6;
-}
-
-.toast-action {
-  margin-top: 0.5rem;
-  font-size: 0.813rem;
-  font-weight: 600;
-  color: #3b82f6;
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  transition: color 0.2s;
-}
-
-.toast-action:hover {
-  color: #2563eb;
-  text-decoration: underline;
-}
-
-.toast-close {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  display: flex;
+button {
+  flex: none;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: none;
-  border: none;
-  color: #9ca3af;
-  cursor: pointer;
-  border-radius: 4px;
-  transition: all 0.2s;
+  border-radius: 8px;
+  min-height: 29px;
+  gap: 5px;
 }
-
-.toast-close:hover {
-  background: rgba(0, 0, 0, 0.05);
-  color: #1f2937;
+button:focus-visible { outline: 2px solid var(--accent-color); }
+.toast-action {
+  font-size: 13px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--accent-color) 55%, var(--text-primary));
+  background: rgba(var(--accent-color-rgb),.11);
+  padding: 4px 10px;
 }
-
-.dark .toast-close:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #f3f4f6;
-}
-
-.toast-progress {
+.toast-action:hover { background: rgba(var(--accent-color-rgb),.19); }
+.toast-close { width: 27px; color: var(--text-secondary); }
+.toast-close:hover { background: var(--settings-input-bg); color: var(--text-primary); }
+.progress {
   position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 3px;
-  width: 100%;
+  inset: auto 0 0;
+  height: 2px;
   transform-origin: left;
+  background: var(--tone);
+  opacity: .55;
   animation: progress linear forwards;
 }
-
-@keyframes progress {
-  from {
-    transform: scaleX(1);
-  }
-  to {
-    transform: scaleX(0);
-  }
+.paused .progress { animation-play-state: paused; }
+@keyframes progress { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  .toast-enter-active, .toast-leave-active, .toast-move { transition: opacity .16s, transform .16s; }
+  .toast-enter-from, .toast-leave-to { opacity: 0; transform: translateY(7px); }
 }
-
-.toast-paused .toast-progress {
-  animation-play-state: paused;
-}
-
-/* Toast 类型变体 */
-.toast-success {
-  border-left: 4px solid #10b981;
-}
-
-.toast-error {
-  border-left: 4px solid #ef4444;
-}
-
-.toast-warning {
-  border-left: 4px solid #f59e0b;
-}
-
-.toast-info {
-  border-left: 4px solid #3b82f6;
-}
-
-/* 过渡动画 */
-.toast-enter-active {
-  animation: toast-in 0.3s ease-out;
-}
-
-.toast-leave-active {
-  animation: toast-out 0.2s ease-in;
-}
-
-@keyframes toast-in {
-  from {
-    transform: translateX(100%);
-    opacity: 0;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-
-@keyframes toast-out {
-  from {
-    transform: translateX(0) scale(1);
-    opacity: 1;
-  }
-  to {
-    transform: translateX(100%) scale(0.9);
-    opacity: 0;
-  }
-}
-
-/* 响应式 */
 @media (max-width: 640px) {
-  .toast-container {
-    top: 0.5rem;
-    right: 0.5rem;
-    left: 0.5rem;
-  }
-
-  .toast-item {
-    min-width: auto;
-    max-width: none;
-  }
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+  .toast-container { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .toast-item { gap: 7px; padding: 8px; }
+  button { min-height: 35px; }
 }
 </style>

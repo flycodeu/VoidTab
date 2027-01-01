@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import {computed} from 'vue';
-import {PhArrowClockwise, PhGlobeHemisphereEast, PhX} from '@phosphor-icons/vue';
+import {computed, ref} from 'vue';
+import {useFocusTrap} from '../../../../shared/composables/useFocusTrap';
+import {useToast} from '../../../../shared/composables/useToast';
+import {PhArrowClockwise, PhCopy, PhGlobeHemisphereEast, PhX} from '@phosphor-icons/vue';
 import type {IpInfo} from './ipInfoData';
 import {useEscapeClose} from '../../../../shared/composables/useEscapeClose';
 
@@ -17,6 +19,16 @@ const emit = defineEmits<{
 }>();
 useEscapeClose(() => props.show, () => emit('close'));
 
+const dialog = ref<HTMLElement | null>(null);
+useFocusTrap(dialog, computed(() => props.show));
+const toast = useToast();
+async function copyIP() {
+  if (!props.info?.ip) return;
+  try {
+    await navigator.clipboard.writeText(props.info.ip);
+    toast.success('已复制公网 IP');
+  } catch { toast.warning('无法写入剪贴板，请手动复制地址'); }
+}
 const fields = computed(() => [
   {label: '公网 IP', value: props.info?.ip || '--'},
   {label: '国家/地区', value: [props.info?.country, props.info?.countryCode].filter(Boolean).join(' / ') || '--'},
@@ -24,6 +36,7 @@ const fields = computed(() => [
   {label: '运营商', value: props.info?.isp || '--'},
   {label: 'ASN', value: props.info?.asn || '--'},
   {label: '时区', value: props.info?.timezone || '--'},
+  {label:'查询时间', value:props.info?.fetchedAt ? new Date(props.info.fetchedAt).toLocaleString() : '--'},
   {label: '数据源', value: props.info?.provider || '--'},
 ]);
 
@@ -39,10 +52,10 @@ const rawText = computed(() => {
 
 <template>
   <Transition name="ip-modal">
-    <div v-if="show" class="fixed inset-0 z-[99999] flex items-center justify-center p-3 md:p-8">
+    <div v-if="show" data-modal="1" @wheel.stop class="fixed inset-0 z-[99999] flex items-center justify-center p-3 md:p-8">
       <div class="settings-mask absolute inset-0" @click="emit('close')"></div>
 
-      <div class="settings-shell relative w-full max-w-3xl max-h-[84vh] rounded-[24px] overflow-hidden flex flex-col">
+      <div ref="dialog" role="dialog" aria-modal="true" aria-label="公网 IP 信息" tabindex="-1" class="settings-shell relative w-full max-w-xl max-h-[84vh] rounded-[24px] overflow-hidden flex flex-col">
         <div class="settings-header shrink-0 px-5 py-4 flex items-center justify-between gap-4">
           <div class="flex items-center gap-3 min-w-0">
             <div class="settings-logo p-2.5 rounded-xl shrink-0">
@@ -55,11 +68,14 @@ const rawText = computed(() => {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <button class="settings-btn refresh-btn" @click="emit('refresh')">
+            <button class="settings-btn refresh-btn" aria-label="复制公网 IP" :disabled="!info?.ip" @click="copyIP">
+              <PhCopy size="16"/><span>复制</span>
+            </button>
+            <button class="settings-btn refresh-btn" aria-label="刷新 IP" :disabled="loading" @click="emit('refresh')">
               <PhArrowClockwise size="16" weight="bold" :class="{ 'animate-spin': loading }"/>
               <span>刷新</span>
             </button>
-            <button class="settings-close p-2.5 rounded-full" @click="emit('close')">
+            <button aria-label="关闭 IP 信息" class="settings-close p-2.5 rounded-full" @click="emit('close')">
               <PhX size="20"/>
             </button>
           </div>
@@ -75,10 +91,10 @@ const rawText = computed(() => {
             </div>
           </div>
 
-          <div v-if="rawText" class="raw-panel">
-            <div class="raw-title">Raw JSON</div>
+          <details v-if="rawText" class="raw-panel">
+            <summary class="raw-title">原始数据</summary>
             <pre>{{ rawText }}</pre>
-          </div>
+          </details>
         </div>
       </div>
     </div>
@@ -105,7 +121,7 @@ const rawText = computed(() => {
   padding: 0 12px;
   border-radius: 12px;
   font-size: 12px;
-  font-weight: 900;
+  font-weight: 600;
 }
 
 .field-grid {
@@ -130,7 +146,7 @@ const rawText = computed(() => {
   color: var(--settings-text-secondary);
   font-size: 11px;
   line-height: 1;
-  font-weight: 900;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -141,7 +157,7 @@ const rawText = computed(() => {
   color: var(--settings-text);
   font-size: 14px;
   line-height: 1.28;
-  font-weight: 900;
+  font-weight: 600;
 }
 
 .raw-panel {
@@ -166,10 +182,18 @@ const rawText = computed(() => {
   margin-bottom: 14px;
   border-radius: 14px;
   padding: 12px 14px;
-  color: #fde68a;
+  color: var(--settings-text);
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.20);
   font-size: 12px;
   font-weight: 800;
+}
+.raw-title {cursor:pointer}
+.field-card strong,.raw-panel pre {user-select:text}
+.refresh-btn:disabled {opacity:.45}
+@media(max-width:510px){
+  .refresh-btn span,.settings-logo{display:none}
+  .refresh-btn{padding:0 8px}
+  .settings-header{padding:12px}
 }
 </style>

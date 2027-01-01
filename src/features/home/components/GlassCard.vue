@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, ref, watch, onMounted, onUnmounted, nextTick} from "vue";
+import {computed, ref, watch, onUnmounted} from "vue";
 import {useConfigStore} from "../../../stores/useConfigStore.ts";
 import {useUiStore} from "../../../stores/ui/useUiStore.ts";
 import type {SiteItem, BookmarkDensity} from "../../../core/config/types.ts";
@@ -7,7 +7,7 @@ import type {TileStyleOverride} from "../../../core/tiles/contracts.ts";
 import SiteIcon from "./SiteIcon.vue";
 import {markSiteIconMiss, resolveAndCacheSiteIcon} from "../../../shared/utils/siteIconCache.ts";
 import {getDirectIconFallbackUrl, getInstantAutoIconUrl} from "../../../shared/utils/icon.ts";
-import {getSiteBrandPreset} from "../../../shared/utils/brandIcons.ts";
+import {getSiteBrandPreset, siteInitials} from "../../../shared/utils/brandIcons.ts";
 
 const store = useConfigStore();
 const ui = useUiStore();
@@ -16,6 +16,10 @@ const props = defineProps<{
   item: SiteItem;
   isEditMode?: boolean;
   density?: BookmarkDensity;
+  flowOverride?: boolean;
+  iconLimit?: number;
+  tileWidth?: number;
+  tileHeight?: number;
   cardSpanW?: number;
   cardSpanH?: number;
   priority?: 'high' | 'low';
@@ -36,7 +40,7 @@ const isObjectUrl = ref(false);
 const resolveToken = ref(0);
 const hasTriedForceRefresh = ref(false);
 const directIconErrorUrl = ref("");
-const iconSourceMode = ref<"auto" | "none">("none");
+const iconSourceMode = ref<"instant" | "auto" | "none">("none");
 const autoIconLowQuality = ref(false);
 let deferredResolveTimer: ReturnType<typeof setTimeout> | null = null;
 let deferredResolveAttempts = 0;
@@ -105,7 +109,7 @@ const applyInstantAutoIcon = () => {
   const instantUrl = getInstantAutoIconUrl(props.item.url, props.item.icon, props.item.iconValue);
   if (!instantUrl || instantUrl === directIconErrorUrl.value) return;
   hasLoadError.value = false;
-  iconSourceMode.value = "auto";
+  iconSourceMode.value = "instant";
   autoIconLowQuality.value = false;
   setAutoIconUrl(instantUrl, false);
 };
@@ -214,8 +218,9 @@ watch(
       clearDeferredResolveTimer();
       clearScheduledResolve();
       if (!isAuto.value || hasBrandIcon.value) return;
+      hasLoadedIcon.value = false;
       applyInstantAutoIcon();
-      scheduleAutoIconResolve(false);
+      if (!autoIconUrl.value.startsWith('data:image/')) scheduleAutoIconResolve(false);
     },
     {immediate: true}
 );
@@ -224,12 +229,7 @@ const getFallbackText = () => {
   const iconText = String(props.item.iconValue || "").trim();
   if (normalizedIconType.value === "text" && iconText) return iconText.substring(0, 4);
 
-  const title = String(props.item.title || "").trim();
-  const source = title || domain.value || String(props.item.url || "").trim() || "A";
-  if (/[\u4e00-\u9fa5]/.test(source)) return source.substring(0, 2);
-
-  const clean = source.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, "");
-  return clean.substring(0, 4).toUpperCase() || source.substring(0, 2).toUpperCase() || "A";
+  return siteInitials(props.item.title || "", props.item.url || "");
 };
 
 const displayText = computed(() => {
@@ -239,6 +239,15 @@ const displayText = computed(() => {
 
 const handleFallback = () => {
   if (!isAuto.value) {
+    hasLoadError.value = true;
+    return;
+  }
+
+  // The browser's instant favicon is independent of the domain cache. Let the
+  // scheduled lookup read a valid cached logo before requesting anything else.
+  if (iconSourceMode.value === "instant") {
+    directIconErrorUrl.value = autoIconUrl.value;
+    setAutoIconUrl("", false);
     hasLoadError.value = true;
     return;
   }
@@ -275,7 +284,12 @@ const handleImgLoad = () => {
   clearScheduledResolve();
 };
 
-const mode = computed(() => (store.config.theme as any).siteLayoutMode || "icon");
+// A square shortcut remains an icon with its caption below. Rectangular
+// shortcuts use the link card, which has space for the domain and notes.
+const squareSpan = computed(() => props.cardSpanW === props.cardSpanH ? props.cardSpanW ?? 1 : 1);
+const mode = computed(() => props.flowOverride
+    ? (props.cardSpanW === props.cardSpanH ? 'icon' : 'card')
+    : store.config.theme.siteLayoutMode || 'icon');
 
 const cardCfg = computed(() => {
   const def = {showRemark: true, showDomain: true, w: 2, h: 1};
@@ -284,7 +298,13 @@ const cardCfg = computed(() => {
       : def;
 });
 
-const iconSize = computed(() => Number(store.config.theme.iconSize || 72));
+const baseIconSize = computed(() => Number(store.config.theme.iconSize || 60));
+const iconSize = computed(() => {
+  if (squareSpan.value <= 1) return Math.min(props.iconLimit ?? Infinity,baseIconSize.value);
+  const caption = store.config.theme.showIconName ? labelH.value + 6 : 0;
+  const available = Math.min(props.tileWidth || Infinity, (props.tileHeight || Infinity) - caption);
+  return Math.max(20,Math.round(Math.min(available, baseIconSize.value * squareSpan.value * 1.15)));
+});
 const cardRadius = computed(() => Number(store.config.theme.radius || 16));
 
 // 实例外观三大形态级质变（微光 / 磨砂 / 黑晶）：
@@ -300,10 +320,10 @@ const presetMode = computed<'none' | 'glow' | 'glass' | 'stealth'>(() => {
   return 'glass';
 });
 
-const iconEffectiveRadius = computed(() =>
-    typeof props.styleOverride?.radius === "number"
-        ? props.styleOverride.radius
-        : Number(store.config.theme.radius || 16));
+const iconEffectiveRadius = computed(() => {
+  const radius = props.styleOverride?.radius ?? store.config.theme.radius ?? 16;
+  return Math.round(radius * iconSize.value / baseIconSize.value);
+});
 
 // 仅在磨砂 (glass) 与黑晶 (stealth) 模式下进行内缩，微光 (glow) 保持原生尺寸！
 const ICON_PLATE_PADDING = 8;
@@ -335,7 +355,7 @@ const handleClick = (e: MouseEvent) => {
 const labelH = computed(() => {
   if (!store.config.theme.showIconName) return 0;
   const textSize = Number(store.config.theme.iconTextSize || 12);
-  return Math.max(18, Math.ceil(textSize * 1.35 + 6));
+  return Math.ceil(textSize * 1.35) + (store.config.theme.homeStyle === "modern" ? 2 : 6);
 });
 
 const iconContainerStyle = computed(() => ({
@@ -369,7 +389,6 @@ const cardLayoutMode = computed<CardLayoutMode>(() => {
 });
 
 const cardEl = ref<HTMLElement | null>(null);
-let ro: ResizeObserver | null = null;
 
 const updateDensity = (w: number) => {
   if (cardLayoutMode.value === "1x1") {
@@ -395,44 +414,33 @@ const updateDensity = (w: number) => {
   else densityMode.value = "wide";
 };
 
-const ensureObserveAndMeasure = async () => {
-  await nextTick();
-  if (!cardEl.value) return;
-
-  if (!ro) {
-    ro = new ResizeObserver((entries) => {
-      const box = entries[0]?.contentRect;
-      if (!box) return;
-      updateDensity(box.width);
-    });
-    ro.observe(cardEl.value);
+// The icon view has no card element. Only observe a mounted card, and let
+// ResizeObserver supply the initial size without forcing synchronous layout.
+watch([cardEl, cardLayoutMode], ([element], _, onCleanup) => {
+  if (!element) return;
+  if (typeof ResizeObserver === 'undefined') {
+    updateDensity(element.clientWidth);
+    return;
   }
-
-  const w = cardEl.value.getBoundingClientRect().width;
-  if (w) updateDensity(w);
-};
-
-onMounted(() => {
-  ensureObserveAndMeasure();
-});
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry && entry.target === cardEl.value) updateDensity(entry.contentRect.width);
+  });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+}, {flush: 'post'});
 
 onUnmounted(() => {
   resolveToken.value += 1;
-  ro?.disconnect();
-  ro = null;
   clearDeferredResolveTimer();
   clearScheduledResolve();
   revokeObjectUrl();
 });
 
-watch(
-    () => [mode.value, cardCfg.value.w, cardCfg.value.h, cardSpanW.value, cardSpanH.value],
-    () => {
-      ensureObserveAndMeasure();
-    }
-);
-
 const cardIconSize = computed(() => {
+  if (squareSpan.value > 1) {
+    const reserved = 58 + Number(showRemarkRow.value) * 16 + Number(showDomainRow.value) * 16;
+    return Math.max(24,Math.floor(Math.min(iconSize.value,(props.tileHeight || Infinity) - reserved)));
+  }
   if (cardLayoutMode.value === "1x1") {
     if (densityMode.value === "tiny") return 34;
     if (densityMode.value === "compact") return 38;
@@ -454,6 +462,7 @@ const cardIconSize = computed(() => {
 });
 
 const cardIconRadius = computed(() => {
+  if (squareSpan.value > 1) return Math.round(cardIconSize.value * cardRadius.value / baseIconSize.value);
   if (cardLayoutMode.value === "1x1") return 12;
   if (densityMode.value === "tiny") return 13;
   if (densityMode.value === "compact") return 15;
@@ -497,6 +506,7 @@ const showDomainRow = computed(() => {
       :class="[props.isEditMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer']"
       :data-density="densityMode"
       :data-layout="cardLayoutMode"
+      :data-vertical="cardSpanH > 1 && cardSpanW <= cardSpanH"
   >
     <div class="card-shell w-full h-full min-w-0 min-h-0" :style="{ borderRadius: `var(--tile-radius, ${cardRadius}px)` }">
       <div class="card-inner w-full h-full min-w-0 min-h-0">
@@ -530,11 +540,11 @@ const showDomainRow = computed(() => {
             {{ domain }}
           </div>
 
-          <div class="row row3 min-w-0">
-            <div v-if="showRemarkRow" class="sub truncate">
+          <div v-if="showRemarkRow" class="row row3 min-w-0">
+            <div class="sub truncate">
               {{ remarkText }}
             </div>
-            <div v-else class="sub opacity-40 truncate">—</div>
+
           </div>
         </div>
       </div>
@@ -546,7 +556,9 @@ const showDomainRow = computed(() => {
       :href="item.url"
       target="_blank"
       @click="handleClick"
-      class="group flex flex-col items-center justify-start transition-all duration-200"
+      class="bookmark-icon group flex flex-col items-center transition-all duration-200"
+      :data-enlarged="squareSpan > 1 || undefined"
+      :title="item.title || item.url" :aria-label="item.title || item.url"
       :class="[props.isEditMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer']"
       :style="{ width: '100%', height: '100%' }"
   >
@@ -560,7 +572,7 @@ const showDomainRow = computed(() => {
          :style="iconContainerStyle">
       <SiteIcon
           :item="item"
-          :size="(presetMode === 'glass' || presetMode === 'stealth') ? iconPlateInnerSize : Number(store.config.theme.iconSize)"
+          :size="(presetMode === 'glass' || presetMode === 'stealth') ? iconPlateInnerSize : iconSize"
           :radius="(presetMode === 'glass' || presetMode === 'stealth') ? iconPlateInnerRadius : iconEffectiveRadius"
           :isAuto="isAuto"
           :autoIconUrl="autoIconUrl"
@@ -568,7 +580,7 @@ const showDomainRow = computed(() => {
           :lowQuality="autoIconLowQuality"
           :text="displayText"
           :textFontSize="(() => {
-          const base = Number(store.config.theme.iconSize || 72);
+          const base = iconSize;
           const len = (displayText || '').length;
           if (len >= 4) return base * 0.3;
           if (len === 3) return base * 0.35;
@@ -591,8 +603,8 @@ const showDomainRow = computed(() => {
           class="w-full truncate text-center leading-tight font-medium tracking-tight"
           :style="{
           fontSize: store.config.theme.iconTextSize + 'px',
-          color: 'var(--text-primary)',
-          textShadow: '0 1px 2px rgba(0,0,0,0.5)',
+          color: 'var(--home-ink, var(--text-primary))',
+          textShadow: 'var(--home-text-shadow, 0 1px 2px rgba(0,0,0,.3))',
         }"
       >
         {{ item.title }}
@@ -640,7 +652,7 @@ const showDomainRow = computed(() => {
   transition: all 0.2s ease;
 }
 
-:global(.dark) .icon-plate-glass {
+:global(.dark .icon-plate-glass) {
   background: rgba(255, 255, 255, 0.14);
   border-color: rgba(255, 255, 255, 0.22);
   box-shadow:
@@ -674,6 +686,7 @@ const showDomainRow = computed(() => {
       0 12px 32px rgba(0, 0, 0, 0.6);
 }
 
+.bookmark-icon[data-enlarged] {justify-content:center}
 .site-card {
   min-width: 0;
   min-height: 0;
@@ -806,10 +819,10 @@ const showDomainRow = computed(() => {
 }
 
 .title {
-  font-weight: 800;
+  font-weight: 600;
   font-size: 14px;
-  line-height: 1.15;
-  color: var(--text-primary);
+  line-height: 1.35;
+  color: var(--home-ink,var(--text-primary));
 }
 
 .dot {
@@ -826,7 +839,7 @@ const showDomainRow = computed(() => {
   font-size: 12px;
   line-height: 1.15;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  color: var(--text-secondary);
+  color: var(--home-ink,var(--text-secondary));
   opacity: 0.78;
 }
 
@@ -909,4 +922,12 @@ const showDomainRow = computed(() => {
 .site-card[data-layout="other"][data-density="tiny"] .dot {
   display: none;
 }
+
+.site-card[data-vertical=true] .card-shell .card-inner {display:flex;flex-direction:column;justify-content:center;text-align:center;padding:8px;gap:10px}
+.site-card[data-vertical=true] .card-left {flex:none}
+.site-card[data-vertical=true] .card-right {flex:none;width:100%;text-align:center}
+.site-card[data-vertical=true] .row {justify-content:center}
+.site-card[data-vertical=true] .dot {display:none}
+.site-card[data-vertical=true] .row1 {justify-content:center}
+.site-card .sub {color:var(--home-ink,var(--text-primary))}
 </style>

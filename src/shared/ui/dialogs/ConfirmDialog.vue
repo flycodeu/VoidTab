@@ -33,22 +33,17 @@ const onBackdrop = () => {
   emit('cancel');
 };
 
-const normalizedMessage = () => {
-  if (Array.isArray(props.message)) return props.message;
-  return [props.message];
-};
+const lines = computed(() => Array.isArray(props.message) ? props.message : [props.message]);
 </script>
 
 <template>
   <Teleport to="body">
-    <Transition name="modal-scale">
-      <div v-if="show" class="fixed inset-0 z-[99999] flex items-center justify-center p-4" data-modal="1">
-        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="onBackdrop" aria-hidden="true"></div>
-
+    <Transition name="confirm">
+      <div v-if="show" class="confirm-layer" data-modal="1" data-wheel-lock="true" @click.self="onBackdrop">
         <div
             ref="dialogRef"
-            class="relative w-full max-w-sm rounded-3xl shadow-2xl p-6 flex flex-col items-center gap-5 text-center transition-all"
-            style="background-color: var(--modal-bg, #1e1e1e); color: var(--modal-text, #fff); border: 1px solid rgba(255,255,255,0.1);"
+            class="confirm-box"
+            :class="{danger}"
             :role="danger ? 'alertdialog' : 'dialog'"
             aria-modal="true"
             :aria-labelledby="titleId"
@@ -56,44 +51,17 @@ const normalizedMessage = () => {
             tabindex="-1"
             @keydown.esc.prevent.stop="emit('cancel')"
         >
-          <div class="w-16 h-16 rounded-full flex items-center justify-center mb-1"
-               :class="danger ? 'bg-red-500/10 text-red-500' : 'bg-yellow-500/10 text-yellow-500'"
-               aria-hidden="true">
-            <slot name="icon">
-              <span class="opacity-60 text-xs"></span>
-            </slot>
+          <div class="headline">
+            <div v-if="$slots.icon" class="symbol" aria-hidden="true"><slot name="icon"/></div>
+            <h3 :id="titleId">{{ title }}</h3>
           </div>
-
-          <div>
-            <h3 :id="titleId" class="text-xl font-bold mb-2">{{ title }}</h3>
-            <p :id="messageId" class="text-sm opacity-90 leading-relaxed">
-              <template v-for="(line, idx) in normalizedMessage()" :key="idx">
-                {{ line }}<br v-if="idx !== normalizedMessage().length - 1"/>
-              </template>
-            </p>
+          <div :id="messageId" class="message">
+            <p v-for="(line, index) in lines" :key="index">{{ line }}</p>
           </div>
-
-          <slot name="body"></slot>
-
-          <div class="grid grid-cols-2 gap-3 w-full mt-2">
-            <button
-                type="button"
-                @click="emit('cancel')"
-                class="py-3.5 rounded-2xl font-bold transition-all bg-black/5 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/10 active:scale-95 opacity-80 hover:opacity-100"
-            >
-              {{ cancelText ?? '取消' }}
-            </button>
-
-            <button
-                type="button"
-                @click="emit('confirm')"
-                :disabled="confirmDisabled"
-                class="py-3.5 rounded-2xl font-bold transition-all active:scale-95 text-white shadow-lg"
-                :class="[
-                  danger ? 'bg-red-500 hover:bg-red-600 shadow-red-500/30' : 'bg-[var(--accent-color)] hover:brightness-110',
-                  confirmDisabled ? 'opacity-45 cursor-not-allowed pointer-events-none active:scale-100' : ''
-                ]"
-            >
+          <slot name="body"/>
+          <div class="actions">
+            <button type="button" @click="emit('cancel')">{{ cancelText ?? '取消' }}</button>
+            <button type="button" class="primary" :disabled="confirmDisabled" @click="emit('confirm')">
               {{ confirmText ?? '确认' }}
             </button>
           </div>
@@ -104,14 +72,72 @@ const normalizedMessage = () => {
 </template>
 
 <style scoped>
-.modal-scale-enter-active,
-.modal-scale-leave-active {
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+.confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 100010;
+  padding: 16px;
+  display: grid;
+  place-items: center;
+  background: #06142a52;
+  backdrop-filter: blur(5px);
 }
-
-.modal-scale-enter-from,
-.modal-scale-leave-to {
-  opacity: 0;
-  transform: scale(0.95);
+.confirm-box {
+  --cta: var(--accent-color);
+  --cta-text: var(--accent-ink, white);
+  width: min(370px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 14px;
+  padding: 21px;
+  border-radius: 20px;
+  border: 1px solid var(--settings-border);
+  background: var(--settings-panel);
+  color: var(--text-primary);
+  box-shadow: 0 20px 72px #0a173335, 0 3px 12px #0a173318;
+  overflow-wrap: anywhere;
+}
+.confirm-box.danger { --cta: #d33547; --cta-text: white; }
+.headline, .actions { display: flex; align-items: center; gap: 10px; }
+.symbol {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  background: color-mix(in srgb, var(--cta) 11%, transparent);
+  color: color-mix(in srgb, var(--cta) 75%, currentColor);
+  border-radius: 12px;
+}
+.symbol :deep(svg) { width: 21px; height: 21px; }
+h3 { font-size: 17px; line-height: 1.45; font-weight: 650; }
+.message { font-size: 14px; line-height: 1.65; }
+.message p + p { color: var(--text-secondary); margin-top: 5px; font-size: 13px; }
+.actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
+.actions button {
+  padding: 8px 17px;
+  font-weight: 550;
+  font-size: 13px;
+  line-height: 1.5;
+  border-radius: 10px;
+  min-width: 76px;
+  min-height: 37px;
+  background: var(--settings-input-bg);
+}
+.actions button.primary { background: var(--cta); color: var(--cta-text); }
+.actions button:hover:not(:disabled) { filter: brightness(.91); }
+.actions button:disabled { opacity: .45; cursor: not-allowed; }
+.actions button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+@media (max-width: 400px) {
+  .confirm-box { padding: 17px; }
+  .actions button { flex: 1 1 auto; min-height: 42px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .confirm-enter-active, .confirm-leave-active { transition: opacity .15s; }
+  .confirm-enter-from, .confirm-leave-to { opacity: 0; }
+  .confirm-enter-active .confirm-box { transition: transform .15s; }
+  .confirm-enter-from .confirm-box { transform: translateY(5px); }
 }
 </style>

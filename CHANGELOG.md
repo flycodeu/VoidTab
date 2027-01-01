@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 - 2027-01-01
+
+- Mixed sites, folders and resizable cards in one responsive grid with live layout controls.
+- Updated group navigation, icon editing, settings, search, built-in cards and the wallpaper library.
+- Added encrypted multi-account storage with separate file backup, merge and restore.
+- Added per-device opt-in WebDAV account sync with conditional writes and conflict handling.
+- Added guarded password clipboard expiry and backdrop dismissal for account dialogs.
+- Improved compatibility with older configurations and placement of newly added cards.
+
 ## 1.0.9 - 2026-09-17
 
 - Added glow, frosted-glass, and obsidian tile appearance presets with quick reset controls.

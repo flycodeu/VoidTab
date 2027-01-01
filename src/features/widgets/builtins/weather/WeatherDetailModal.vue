@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {computed, onMounted, onUnmounted} from 'vue';
+import {computed, onMounted, onUnmounted, ref} from 'vue';
 import {PhX, PhWind, PhDrop, PhSun, PhThermometer, PhCalendarBlank,PhMapPin} from '@phosphor-icons/vue';
 import {useEscapeClose} from '../../../../shared/composables/useEscapeClose';
+import {useFocusTrap} from '../../../../shared/composables/useFocusTrap';
 
 const props = defineProps<{
   show: boolean;
@@ -9,35 +10,28 @@ const props = defineProps<{
   location: string;
 }>();
 
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'changeCity']);
+const dialog = ref<HTMLElement | null>(null);
+useFocusTrap(dialog, computed(() => props.show));
 useEscapeClose(() => props.show, () => emit('close'));
 
+let previousOverflow = '';
 onMounted(() => {
+  previousOverflow = document.body.style.overflow;
   if (props.show) document.body.style.overflow = 'hidden';
 });
 onUnmounted(() => {
-  document.body.style.overflow = '';
+  document.body.style.overflow = previousOverflow;
 });
 
 // === 1. 24小时列表（逻辑修正：从当前小时开始）===
 const hourlyList = computed(() => {
   if (!props.data?.hourly?.time) return [];
 
-  const now = new Date();
-  const currentHour = now.getHours();
-  // 找到 API 数据中对应当前小时的索引
-  // API 返回的 time 格式通常是 ISO，或者我们假设它按小时顺序排列
-  // open-meteo 的 hourly 数据通常是从当天的 00:00 开始的
-  // 为了保险，我们通过时间比对找到起始点
-
-  let startIndex = 0;
-  // 简单查找：找到第一个时间 >= 当前小时的数据点
-  const index = props.data.hourly.time.findIndex((t: string) => {
-    const d = new Date(t);
-    return d.getDate() === now.getDate() && d.getHours() === currentHour;
-  });
-
-  if (index !== -1) startIndex = index;
+  // 使用所选城市的当地小时，避免跨时区查询时按设备时间截取。
+  const localHour = props.data.current?.time?.slice(0, 13);
+  const index = props.data.hourly.time.findIndex((t: string) => t.slice(0, 13) === localHour);
+  const startIndex = Math.max(0, index);
 
   // 截取从当前时间开始的 24 小时数据
   // 注意：需要确保 data.hourly 足够长（open-meteo 默认给 7 天数据，足够了）
@@ -46,8 +40,7 @@ const hourlyList = computed(() => {
   return slice.map((t: string, i: number) => {
     // 重新计算对应的原始索引
     const originalIndex = startIndex + i;
-    const date = new Date(t);
-    const hour = date.getHours();
+    const hour = Number(t.slice(11, 13));
 
     // 显示逻辑：第一个显示“现在”，其他的显示“16时”
     const timeLabel = i === 0 ? '现在' : `${hour}时`;
@@ -83,9 +76,9 @@ const chartPath = computed(() => {
 });
 
 const dailyList = computed(() => {
-  if (!props.data?.daily) return [];
+  if (!props.data?.daily?.time) return [];
   return props.data.daily.time.map((t: string, i: number) => {
-    const date = new Date(t);
+    const date = new Date(t + 'T12:00:00');
     const weekMap = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
     let label = weekMap[date.getDay()];
     if (i === 0) label = '今天';
@@ -115,7 +108,7 @@ const dailyList = computed(() => {
 <template>
   <Teleport to="body">
     <Transition name="fade">
-      <div v-if="show" class="fixed inset-0 z-[99999] flex items-center justify-center p-4">
+      <div v-if="show" class="fixed inset-0 z-[99999] flex items-center justify-center p-4" data-modal="1">
 
         <div
             class="absolute inset-0 bg-black/60 backdrop-blur-md"
@@ -123,7 +116,8 @@ const dailyList = computed(() => {
         ></div>
 
         <div
-            class="weather-modal relative w-[800px] max-h-[85vh] rounded-[32px] shadow-2xl flex flex-col text-white select-none overflow-hidden isolation-auto"
+            ref="dialog" role="dialog" aria-modal="true" aria-label="天气详情" tabindex="-1"
+            class="weather-modal relative w-full max-w-[800px] max-h-[85vh] rounded-[28px] shadow-2xl flex flex-col text-white select-none overflow-hidden isolation-auto"
             @click.stop
         >
           <div
@@ -132,6 +126,7 @@ const dailyList = computed(() => {
               class="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] bg-blue-500/20 rounded-full blur-[100px] pointer-events-none"></div>
 
           <button
+              aria-label="关闭天气详情"
               class="absolute top-5 right-5 z-50 p-2 bg-white/10 hover:bg-white/20 rounded-full transition cursor-pointer backdrop-blur-sm"
               @click="emit('close')"
           >
@@ -139,18 +134,18 @@ const dailyList = computed(() => {
           </button>
 
           <div class="relative z-10 flex-1 overflow-y-auto min-h-0 custom-scroll">
-            <div class="flex flex-col p-6 gap-6">
+            <div class="flex flex-col p-4 sm:p-6 gap-4 sm:gap-6">
 
-              <div class="flex items-start justify-between px-4 pt-4 relative">
-                <div class="flex flex-col gap-1">
-                  <div class="flex items-baseline gap-3">
-                    <h2 class="text-3xl font-bold tracking-wider">{{ location }}</h2>
-                    <span
-                        class="text-sm opacity-60 bg-white/10 px-2 py-0.5 rounded-full backdrop-blur-sm flex items-center gap-1">
-                      <PhMapPin size="12" weight="fill"/> 当前位置
-                    </span>
+              <div class="flex flex-col sm:flex-row items-start justify-between sm:px-4 pt-2 sm:pt-4 relative">
+                <div class="flex flex-col gap-2 min-w-0 w-full sm:w-auto">
+                  <div class="flex flex-wrap items-center gap-2 pr-11">
+                    <h2 class="text-xl sm:text-3xl font-bold tracking-wide break-all">{{ location }}</h2>
+                    <button type="button" @click="emit('changeCity')"
+                            class="shrink-0 text-sm bg-white/15 hover:bg-white/25 px-2 py-1 rounded-full flex items-center gap-1">
+                      <PhMapPin size="14" weight="fill"/> 切换城市
+                    </button>
                   </div>
-                  <div class="text-lg opacity-80 flex items-center gap-2">
+                  <div class="text-sm sm:text-lg opacity-80 flex flex-wrap items-center gap-2">
                     {{ data.current.weatherDesc }}
                     <span class="opacity-50">|</span>
                     最高温度:{{ Math.round(data.daily.temperature_2m_max[0]) }}° 最低温度:{{
@@ -159,14 +154,14 @@ const dailyList = computed(() => {
                   </div>
                 </div>
 
-                <div class="flex flex-col items-end mt-8 pr-2">
-                  <div class="text-8xl font-light tracking-tighter leading-none">
+                <div class="flex flex-col items-end mt-3 sm:mt-8 pr-2">
+                  <div class="text-5xl sm:text-8xl font-light tracking-tighter leading-none">
                     {{ Math.round(data.current.temperature_2m) }}°
                   </div>
                 </div>
               </div>
 
-              <div class="grid grid-cols-3 gap-4">
+              <div class="grid grid-cols-3 gap-2 sm:gap-4">
                 <div
                     class="bg-white/10 rounded-2xl p-3 flex flex-col items-center justify-center gap-1 backdrop-blur-md border border-white/5">
                   <PhWind size="20" class="opacity-70"/>

@@ -11,10 +11,12 @@ import type {GroupSortKey} from '../../../../core/config/types.ts';
 interface Props {
   groupName: string;
   count: number;
+  sortable?: boolean;
   sortKey?: GroupSortKey; // 接收当前排序状态
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  sortable: true,
   sortKey: 'custom'
 });
 
@@ -41,23 +43,25 @@ const handleSelect = (key: string) => {
 </script>
 
 <template>
-  <div class="w-full flex items-end justify-between mb-6 px-2 animate-fade-in select-none relative z-20">
-    <div class="flex items-baseline gap-3 overflow-hidden">
+  <div class="group-summary w-full flex items-center justify-between gap-3 px-2 animate-fade-in select-none relative z-20">
+    <div class="flex items-center gap-2 min-w-0">
       <h2
-          class="text-2xl font-bold text-[var(--text-primary)] tracking-tight truncate"
-          style="text-shadow: 0 2px 10px rgba(0,0,0,0.1);"
+          class="font-semibold text-[var(--text-primary)] truncate"
+          :title="groupName"
       >
         {{ groupName }}
       </h2>
-      <span class="text-sm font-medium text-[var(--text-primary)] opacity-50 shrink-0">
-        · {{ count }} 个站点
+      <span class="text-xs font-medium text-[var(--text-primary)] opacity-60 shrink-0 tabular-nums">
+        {{ count }} 项
       </span>
     </div>
 
-    <div class="relative">
+    <div v-if="sortable" class="relative shrink-0">
       <button
           @click="isSortOpen = !isSortOpen"
-          class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-all text-[var(--text-primary)] hover:bg-white/10 active:scale-95 border border-transparent hover:border-white/5"
+          :aria-expanded="isSortOpen"
+          :aria-label="currentLabel"
+          class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] font-medium transition-colors text-[var(--text-primary)] hover:bg-white/10 active:scale-95 border border-transparent hover:border-white/5"
           :class="{ 'bg-white/5': isSortOpen }"
           title="切换排序方式"
       >
@@ -67,7 +71,7 @@ const handleSelect = (key: string) => {
             weight="duotone"
             class="opacity-70"
         />
-        <span class="opacity-80">{{ currentLabel }}</span>
+        <span class="sort-label opacity-80">{{ currentLabel }}</span>
         <PhCaretDown
             size="14"
             class="opacity-50 transition-transform duration-300"
@@ -101,6 +105,11 @@ const handleSelect = (key: string) => {
 </template>
 
 <style scoped>
+.group-summary {container-type: inline-size; margin-bottom: clamp(12px, 1.7svh, 20px)}
+.group-summary h2 {font-size: clamp(16px, 1.2vw, 18px); opacity: .9}
+@container (max-width: 260px) {
+  .sort-label {display: none}
+}
 .animate-fade-in {
   animation: fadeIn 0.3s ease-out;
 }

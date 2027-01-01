@@ -1,5 +1,11 @@
 import type {Group, SiteItem} from '../../core/config/types';
-import type {Workspace} from '../../core/tiles/contracts.ts';
+import type {SiteFolder, Workspace} from '../../core/tiles/contracts.ts';
+
+type ImportedBookmark = SiteItem & {folderId?: string};
+export interface ImportedBookmarkGroup extends Group {
+    folders?: SiteFolder[];
+    items: ImportedBookmark[];
+}
 
 export interface BookmarkDuplicateStats {
     skippedExisting: number;
@@ -9,7 +15,7 @@ export interface BookmarkDuplicateStats {
 }
 
 export interface BookmarkDedupeResult {
-    groups: Group[];
+    groups: ImportedBookmarkGroup[];
     importedCount: number;
     duplicateStats: BookmarkDuplicateStats;
 }
@@ -39,7 +45,7 @@ const describeBookmark = (item: SiteItem) => {
 };
 
 export function dedupeImportedBookmarkGroups(
-    incomingGroups: Group[],
+    incomingGroups: ImportedBookmarkGroup[],
     existingGroups: Workspace[]
 ): BookmarkDedupeResult {
     const existingKeys = new Set<string>();
@@ -63,10 +69,10 @@ export function dedupeImportedBookmarkGroups(
     }
 
     let importedCount = 0;
-    const groups: Group[] = [];
+    const groups: ImportedBookmarkGroup[] = [];
 
     for (const group of incomingGroups) {
-        const nextItems: SiteItem[] = [];
+        const nextItems: ImportedBookmark[] = [];
 
         for (const item of group.items || []) {
             const key = createBookmarkUrlKey(item.url);
@@ -96,7 +102,13 @@ export function dedupeImportedBookmarkGroups(
         }
 
         if (nextItems.length > 0) {
-            groups.push({...group, items: nextItems});
+            const next = {...group, items: nextItems};
+            if (group.folders) {
+                const occupied = new Set(group.items.map(item => item.folderId));
+                const retained = new Set(nextItems.map(item => item.folderId));
+                next.folders = group.folders.filter(folder => !occupied.has(folder.id) || retained.has(folder.id));
+            }
+            groups.push(next);
             importedCount += nextItems.length;
         }
     }

@@ -1,4 +1,6 @@
 ﻿<script setup lang="ts">
+import {siteInitials} from '../../../../shared/utils/brandIcons';
+import {isPlaceholderIcon} from '../../../../shared/utils/iconPlaceholder';
 import {computed, onUnmounted, ref, reactive, watch} from 'vue';
 import {useConfigStore} from '../../../../stores/useConfigStore';
 import {idbSetBlob, idbGetBlob} from '../../../../core/storage/photoIdb';
@@ -126,12 +128,9 @@ const setPreviewSrc = (url: string, isObjectUrl = false) => {
 };
 
 const getFallbackText = (item: Partial<SiteListEntry>): string => {
-  const iconText = String(item.iconValue || '').trim();
-  if (item.iconType === 'text' && iconText) return iconText.substring(0, 4);
-  const title = String(item.title || item.url || '?').trim();
-  if (!title) return '?';
-  if (/[\u4e00-\u9fa5]/.test(title)) return title.substring(0, 2);
-  return title.replace(/[^a-zA-Z0-9]/g, '').substring(0, 4).toUpperCase() || title.substring(0, 2).toUpperCase();
+  const text = String(item.iconValue || '').trim();
+  if (item.iconType === 'text' && text) return text.substring(0, 4);
+  return siteInitials(item.title, item.url);
 };
 
 const form = reactive<SiteListEntry>({
@@ -460,6 +459,7 @@ onUnmounted(() => {
                   v-else-if="itemPreviewMap[item.id] && !itemPreviewErrorMap[item.id]"
                   :src="itemPreviewMap[item.id]"
                   class="w-full h-full object-cover"
+                  @load="item.iconType === 'auto' && isPlaceholderIcon($event.target as HTMLImageElement) && handleItemPreviewError(item.id)"
                   @error="handleItemPreviewError(item.id)"
                 />
                 <span v-else class="text-[10px] opacity-60">{{ getFallbackText(item) }}</span>
@@ -531,7 +531,9 @@ onUnmounted(() => {
                       class="w-20 h-20 rounded-2xl flex items-center justify-center text-white overflow-hidden shrink-0"
                       :class="(previewSrc && !previewLoadFailed) ? 'bg-transparent border-0 shadow-none' : 'bg-black/40 border border-white/10'">
                     <span v-if="form.iconType === 'text'" class="text-2xl font-bold">{{ form.iconValue }}</span>
-                    <img v-else-if="previewSrc && !previewLoadFailed" :src="previewSrc" class="w-full h-full object-cover" @error="handlePreviewError"/>
+                    <img v-else-if="previewSrc && !previewLoadFailed" :src="previewSrc" class="w-full h-full object-cover"
+                         @load="form.iconType === 'auto' && isPlaceholderIcon($event.target as HTMLImageElement) && handlePreviewError()"
+                         @error="handlePreviewError"/>
                     <div v-else class="text-[10px] text-gray-600 text-center px-1">{{ getFallbackText(form) }}</div>
                   </div>
 

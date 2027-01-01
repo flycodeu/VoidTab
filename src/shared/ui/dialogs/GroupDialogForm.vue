@@ -143,14 +143,14 @@ defineExpose({
             :style="{ borderColor: 'var(--modal-border)' }"
         >
           <h3 :id="dialogTitleId" class="text-lg font-bold" :style="{ color: 'var(--modal-text)' }">
-            {{ isEdit ? '编辑分类' : '新建分类' }}
+            {{ isEdit ? '编辑分组' : '新建分组' }}
           </h3>
 
           <button
               type="button"
               @click="emit('close')"
               class="icon-btn p-2 rounded-full transition-colors"
-              :aria-label="isEdit ? '关闭编辑分类弹窗' : '关闭新建分类弹窗'"
+              :aria-label="isEdit ? '关闭编辑分组弹窗' : '关闭新建分组弹窗'"
               :style="{ color: 'var(--modal-text)' }"
           >
             <PhX size="20" aria-hidden="true"/>
@@ -181,14 +181,14 @@ defineExpose({
               </div>
 
               <div class="flex-1 relative">
-                <label :for="groupNameInputId" class="sr-only">分类名称</label>
+                <label :for="groupNameInputId" class="sr-only">分组名称</label>
                 <input
                     :id="groupNameInputId"
                     ref="inputRef"
                     :value="modelValue.title"
                     @input="setTitle(($event.target as HTMLInputElement).value)"
                     type="text"
-                    placeholder="分类名称..."
+                    placeholder="分组名称..."
                     class="field w-full h-full rounded-xl px-4 text-sm font-bold outline-none transition-all border"
                     :style="{
                     backgroundColor: 'var(--modal-input-bg)',
@@ -314,7 +314,7 @@ defineExpose({
               class="modal-submit w-full py-3.5 rounded-2xl font-bold text-sm shadow-lg transition-all active:scale-95 disabled:cursor-not-allowed"
               :class="canSubmit ? 'btn-primary' : 'btn-disabled'"
           >
-            {{ isEdit ? '保存更改' : '立即创建' }}
+            {{ isEdit ? '保存更改' : '创建分组' }}
           </button>
         </div>
       </div>

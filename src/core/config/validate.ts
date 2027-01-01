@@ -96,6 +96,15 @@ const validateObjectSection = (
     else if (Object.keys(root[key]).length === 0) addLimited(warnings, `${key} 为空，将使用默认值补齐`);
 };
 
+// Early JSON exports contained only a list of groups. Recognize that shape
+// before preflight, without accepting an arbitrary array as a replacement.
+export function unwrapLegacyGroups(value: unknown): unknown {
+    if (Array.isArray(value) && value.length > 0 && value.every(group =>
+        isRecord(group) && typeof group.title === 'string' && Array.isArray(group.items)
+    )) return {layout: value};
+    return value;
+}
+
 export function validateImportedConfig(raw: unknown): ConfigImportValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -383,6 +392,7 @@ const requireEnumField = (
 };
 
 const validateThemeForSave = (theme: RecordLike, errors: string[]) => {
+    if (theme.showSidebarTitle !== undefined) requireBooleanField(theme, 'showSidebarTitle', 'theme.showSidebarTitle', errors);
     requireEnumField(theme, 'mode', 'theme.mode', THEME_MODES, errors);
     requireEnumField(theme, 'sidebarPos', 'theme.sidebarPos', SIDEBAR_POSITIONS, errors);
     requireEnumField(theme, 'density', 'theme.density', DENSITIES, errors);

@@ -29,7 +29,7 @@ const wallpaperOpacity = computed(() => {
 });
 
 const isRemoteHttpImage = computed(() => {
-  if (type.value !== 'image' || !refStr.value || refStr.value.startsWith('idb:')) return false;
+  if (type.value !== 'image' || !refStr.value || refStr.value.startsWith('idb:') || refStr.value.startsWith('./wallpapers/')) return false;
   try {
     const parsed = new URL(refStr.value, window.location.href);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
@@ -76,12 +76,11 @@ async function resolveWallpaperSource() {
     const key = refStr.value.slice(4).trim();
     if (!key) return;
 
-    const record = await wallpaperStorage.get(key);
+    const record = await wallpaperStorage.get(key).catch(() => null);
     if (token !== resolveToken) return;
     if (!record?.blob) {
       cacheState.value = 'error';
-      (store.config.theme as any).wallpaperType = '';
-      store.config.theme.wallpaper = '';
+      // A temporary storage failure should not erase the saved selection.
       return;
     }
 
@@ -172,7 +171,8 @@ const readabilityStyle = computed(() => {
 </script>
 
 <template>
-  <div class="wallpaper-layer" aria-hidden="true" :data-cache-state="cacheState">
+  <div class="wallpaper-layer" :class="{'classic-scene': !refStr && store.config.theme.homeStyle !== 'modern'}"
+       aria-hidden="true" :data-cache-state="cacheState">
     <video
         v-if="type === 'video' && resolvedSrc"
         ref="videoEl"
@@ -214,6 +214,10 @@ const readabilityStyle = computed(() => {
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
+}
+
+.classic-scene {
+  background: var(--default-wallpaper) center / var(--scene-size) no-repeat;
 }
 
 .wallpaper-media {

@@ -20,9 +20,9 @@ onErrorCaptured((err) => {
   return false;
 });
 
+// Responsive size changes are props updates. Only failed widgets need a retry.
 watch(() => props.resetKey, () => {
-  error.value = null;
-  resetVersion.value += 1;
+  if (error.value) error.value = null;
 });
 
 const retry = () => {

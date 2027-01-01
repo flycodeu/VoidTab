@@ -9,7 +9,7 @@ import {useConfigStore} from '../../../../stores/useConfigStore'
 import {useToast} from '../../../../shared/composables/useToast'
 import {useEscapeClose} from '../../../../shared/composables/useEscapeClose'
 
-const props = defineProps<{ show: boolean }>()
+const props = defineProps<{ show: boolean; temporary?: boolean }>()
 const emit = defineEmits(['close'])
 useEscapeClose(() => props.show, () => emit('close'))
 
@@ -30,9 +30,15 @@ onUnmounted(() => {
   ;(saveDebounced as any).flush?.()
 })
 
+// 从工具箱打开时不读取或覆盖已固定卡片中的令牌。
+const temporaryToken = ref('')
 const rawToken = computed<string>({
-  get: () => store.config.runtime.auth.jwtToken ?? '',
+  get: () => props.temporary ? temporaryToken.value : store.config.runtime.auth.jwtToken ?? '',
   set: (v) => {
+    if (props.temporary) {
+      temporaryToken.value = v ?? ''
+      return
+    }
     store.config.runtime.auth.jwtToken = v ?? ''
     saveDebounced()
   },

@@ -1,5 +1,6 @@
+import {normalizeSiteFolders} from '../tiles/siteFolders';
 import type {ConfigV6} from './types.ts';
-import type {RevisionStamp, TileInstance, Workspace} from '../tiles/contracts.ts';
+import type {RevisionStamp, SiteTile, TileInstance, Workspace} from '../tiles/contracts.ts';
 
 type JsonRecord = Record<string, any>;
 
@@ -236,10 +237,67 @@ function mergeWorkspace(
     for (const [id, tile] of mergedTiles) {
         if (!order.includes(id)) merged.tiles.push(tile);
     }
+    // A folder may be dissolved in another tab while this tab adds a site.
+    normalizeSiteFolders(merged.folders, merged.tiles);
     if (base && merged.revision) {
         merged.revision = newestRevision(local.revision, remote.revision);
     }
     return merged;
+}
+
+type LocatedSite = {groupId: string; site: SiteTile};
+
+function locateUniqueSites(groups: Workspace[], ids: Set<string>) {
+    const found = new Map<string, LocatedSite | null>();
+    for (const group of groups) {
+        for (const tile of group.tiles) {
+            if (!ids.has(tile.id)) continue;
+            // Older imports can reuse IDs in different groups. Never collapse those.
+            found.set(tile.id, found.has(tile.id) || tile.tileType !== 'site' ? null : {groupId: group.id, site: tile});
+        }
+    }
+    return found;
+}
+
+/** A move looks like a delete and an add to the per-workspace merge. If another
+ * tab edited the source, carry that edit to the destination instead of keeping both. */
+function reconcileMovedSites(result: Workspace[], base: Workspace[], local: Workspace[], remote: Workspace[]) {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const group of result) {
+        for (const tile of group.tiles) {
+            if (tile.tileType !== 'site') continue;
+            if (seen.has(tile.id)) duplicates.add(tile.id);
+            seen.add(tile.id);
+        }
+    }
+    if (!duplicates.size) return;
+
+    const before = locateUniqueSites(base, duplicates);
+    const here = locateUniqueSites(local, duplicates);
+    const there = locateUniqueSites(remote, duplicates);
+    const moved = new Map<string, LocatedSite>();
+    for (const id of duplicates) {
+        const original = before.get(id), left = here.get(id), right = there.get(id);
+        if (!original || !left || !right || left.groupId === right.groupId) continue;
+        if (original.site.createdAt !== left.site.createdAt || original.site.createdAt !== right.site.createdAt) continue;
+        const target = left.groupId === original.groupId ? right : left;
+        const site = mergeTile(original.site, left.site, right.site);
+        if (site?.tileType !== 'site') continue;
+        // Folder IDs are scoped to their parent group.
+        if (target.site.folderId) site.folderId = target.site.folderId;
+        else delete site.folderId;
+        moved.set(id, {groupId: target.groupId, site});
+    }
+    if (!moved.size) return;
+    for (const group of result) {
+        group.tiles = group.tiles.flatMap(tile => {
+            const target = moved.get(tile.id);
+            if (!target) return [tile];
+            return target.groupId === group.id ? [target.site] : [];
+        });
+        normalizeSiteFolders(group.folders, group.tiles);
+    }
 }
 
 function mergeLayout(base: Workspace[], local: Workspace[], remote: Workspace[]): Workspace[] {
@@ -266,6 +324,7 @@ function mergeLayout(base: Workspace[], local: Workspace[], remote: Workspace[])
     for (const [id, workspace] of merged) {
         if (!order.includes(id)) result.push(workspace);
     }
+    reconcileMovedSites(result, base, local, remote);
     return result;
 }
 
@@ -307,14 +366,24 @@ export function mergeConfigV6WithPersisted(persisted: ConfigV6, candidate: Confi
         }
 
         const result = mergeValue(oldWorkspace, nextWorkspace, oldWorkspace) as Workspace;
-        const oldTiles = new Map(oldWorkspace.tiles.map((tile) => [tile.id, tile]));
-        const nextTiles = new Map(nextWorkspace.tiles.map((tile) => [tile.id, tile]));
-        const tiles = new Map(oldTiles);
-        for (const [tileId, tile] of nextTiles) {
-            const oldTile = oldTiles.get(tileId);
-            tiles.set(tileId, oldTile ? mergeTile(oldTile, tile, oldTile)! : cloneJson(tile));
+        // A stale snapshot can predate an entire folder. Keep its definition
+        // alongside the persisted tiles, including sites absent from this tab.
+        const knownFolders = new Set(nextWorkspace.folders?.map(folder => folder.id));
+        if (oldWorkspace.folders?.length) {
+            result.folders = mergeValueWithPersisted(oldWorkspace.folders, nextWorkspace.folders);
+        }
+        const tiles = new Map(oldWorkspace.tiles.map(tile => [tile.id, cloneJson(tile)]));
+        for (const tile of nextWorkspace.tiles) {
+            const oldTile = tiles.get(tile.id);
+            const next = oldTile ? mergeTile(oldTile, tile, oldTile)! : cloneJson(tile);
+            if (next.tileType === 'site' && !next.folderId && oldTile?.tileType === 'site'
+                && oldTile.folderId && !knownFolders.has(oldTile.folderId)) {
+                next.folderId = oldTile.folderId;
+            }
+            tiles.set(tile.id, next);
         }
         result.tiles = [...tiles.values()];
+        normalizeSiteFolders(result.folders, result.tiles);
         layout.push(result);
     }
     merged.layout = layout;

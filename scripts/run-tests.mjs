@@ -11,7 +11,7 @@ const tmpRoot = path.join(root, '.tmp-build', 'tests');
 const checks = [];
 const test = (name, fn) => checks.push({name, fn});
 
-async function runBundledTypeScript(name, source) {
+async function runBundledTypeScript(name, source, loader = {}) {
   const dir = path.join(tmpRoot, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase());
   const entry = path.join(dir, 'entry.ts');
   const outfile = path.join(dir, 'entry.mjs');
@@ -23,6 +23,7 @@ async function runBundledTypeScript(name, source) {
   await build({
     entryPoints: [entry],
     outfile,
+    loader,
     bundle: true,
     platform: 'node',
     format: 'esm',
@@ -114,6 +115,179 @@ test('favicon proxy is available in web and dev builds', async () => {
   assert.match(core, /getDeclaredCandidates/);
   assert.match(core, /buildProviderCandidates/);
   assert.match(core, /assertPublicHttpUrl/);
+});
+
+test('side rails reserve whole rows, the group picker and pinned actions on short and tall screens', async () => {
+  await runBundledTypeScript('rail-layout', `
+    import assert from 'node:assert/strict';
+    import {railLayout} from '../../../src/features/navigation/components/sidebar/railLayout.ts';
+    for (const height of [260,280,319,320,390,480,539,540,600,720,768,900,1080,1244,1258,1440]) {
+      for (const count of [0,1,4,6,8,9,14,24,35,60]) {
+        for (const modern of [false,true]) for (const editing of [false,true]) {
+          for (const branded of [false,true]) for (const icons of [false,true]) {
+            const {row, slots, top, overflow, action, gap, inset, picker, add} =
+              railLayout(height, count, modern, branded, editing, icons);
+            assert.ok(slots >= 1);
+            assert.equal(overflow, count > slots);
+            assert.ok(row >= (icons ? 42 : 50));
+            if (height >= 320 && (modern || branded)) assert.ok(top >= 78);
+            const chrome = inset + (add ? action + gap : 0) + (modern ? 0 : action + gap);
+            const used = top + Math.min(count, slots) * row + (overflow ? picker : 0) + chrome;
+            assert.ok(used <= height);
+            if (overflow) assert.ok(used + row > height);
+          }
+        }
+      }
+    }
+    const tall = railLayout(1244, 14, false, false, false);
+    assert.ok(tall.top <= 42 && tall.row >= 68 && !tall.overflow);
+    assert.equal(railLayout(900, 14, false, false, false).overflow, false);
+    assert.equal(railLayout(768, 14, false, false, false).overflow, true);
+  `);
+});
+
+test('side rails fit four-character names and retain custom title choices across upgrades', async () => {
+  await runBundledTypeScript('rail-appearance', `
+    import assert from 'node:assert/strict';
+    import {railWidth} from '../../../src/features/navigation/components/sidebar/railLayout.ts';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    import {validateConfigForSave} from '../../../src/core/config/validate.ts';
+    const settings = {showLogoText:true, customLogoText:'VoidTab', sidebarWidth:54};
+    assert.equal(railWidth(settings), 64);
+    assert.equal(railWidth({...settings,sidebarWidth:80}), 80);
+    assert.equal(railWidth({...settings,sidebarWidth:44,sidebarIconsOnly:true}), 44);
+    assert.equal(normalizeConfig({theme:settings}).theme.showSidebarTitle, false);
+    assert.equal(normalizeConfig({theme:{...settings,customLogoText:'常用'}}).theme.showSidebarTitle, true);
+    assert.equal(normalizeConfig({theme:{...settings,customLogoText:'常用',showLogoText:false}}).theme.showSidebarTitle, false);
+    for (const showSidebarTitle of [true, false, undefined]) {
+      const config = normalizeConfig({...defaultConfig,theme:{...defaultConfig.theme,...settings,showSidebarTitle}});
+      assert.equal(config.theme.showSidebarTitle, showSidebarTitle === true);
+      assert.equal(validateConfigForSave(config).ok, true);
+    }
+  `);
+});
+
+test('legacy and malformed sidebar flags round-trip through v6 saves and concurrent tab merges', async () => {
+  await runBundledTypeScript('sidebar-title-persistence', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {configRepository} from '../../../src/core/config/repository.ts';
+
+    const previous = globalThis.localStorage;
+    const values = new Map();
+    globalThis.localStorage = {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, String(value)),
+      removeItem: key => values.delete(key),
+    };
+    try {
+      const seed = migrateV5ToV6(structuredClone(defaultConfig), {deviceId:'side', migratedAt:1}).config;
+      const legacy = structuredClone(seed);
+      delete legacy.theme.showSidebarTitle;
+      const old = await configRepository.save(legacy, {replace:true});
+      assert.equal(old.theme.showSidebarTitle, false, 'legacy saves must materialize the boolean');
+      assert.equal(defaultConfig.theme.showSidebarTitle, false);
+      for (const [input, expected] of [
+        [{customLogoText:'工作台'}, true],
+        [{customLogoText:'工作台',showLogoText:false}, false],
+        [{customLogoText:'工作台',showSidebarTitle:false}, false],
+        [{showSidebarTitle:null}, false],
+        [{showSidebarTitle:'true'}, true],
+        [{showSidebarTitle:'false',customLogoText:'工作台'}, false],
+        [{showSidebarTitle:1}, true],
+        [{showSidebarTitle:0}, false],
+        [{showSidebarTitle:{}}, false],
+        [{showSidebarTitle:true,showLogoText:false}, true],
+      ]) {
+        const theme = {...legacy.theme,...input};
+        assert.equal(normalizeConfig({theme}).theme.showSidebarTitle, expected);
+        const saved = await configRepository.save({...legacy,theme}, {replace:true});
+        const loaded = await configRepository.load();
+        assert.equal(saved.theme.showSidebarTitle, expected);
+        assert.equal(loaded.theme.showSidebarTitle, expected);
+        assert.equal(validateConfigForSaveV6(loaded).ok, true);
+        assert.deepEqual(loaded.layout, old.layout);
+      }
+      const {unwrapLegacyGroups,validateImportedConfig} = await import('../../../src/core/config/validate.ts');
+      const groups = [{id:'group-1',title:'开发',items:[]}];
+      assert.deepEqual(unwrapLegacyGroups(groups),{layout:groups});
+      assert.ok(validateImportedConfig(unwrapLegacyGroups(groups)).ok);
+      assert.ok(!validateImportedConfig(unwrapLegacyGroups([])).ok);
+      assert.ok(!validateImportedConfig(unwrapLegacyGroups([{url:'https://example.org'}])).ok);
+      const legacyNumbers = structuredClone(legacy);
+      Object.assign(legacyNumbers.theme, {
+        gridMaxWidth:'1800', blur:'0', opacity:'.8', iconSize:'57', radius:null, gap:'', iconTextSize:'15',
+        breathingDuration:'abc', accent:false, icon:null, techFontFamily:{}, mode:'old', density:'large',
+        flowGrid:{columnGap:0,rowGap:45,columns:10,width:1570,align:'right'},
+      });
+      await configRepository.save(legacyNumbers, {replace:true});
+      const roundTrip = await configRepository.load();
+      assert.equal(validateConfigForSaveV6(roundTrip).ok, true);
+      for (const [key, value] of Object.entries({gridMaxWidth:1800,blur:0,opacity:.8,iconSize:57,iconTextSize:15})) {
+        assert.equal(roundTrip.theme[key], value);
+      }
+      for (const key of ['radius','gap','breathingDuration','accent','icon','techFontFamily','mode','density']) {
+        assert.equal(roundTrip.theme[key], defaultConfig.theme[key]);
+      }
+      assert.deepEqual(roundTrip.theme.flowGrid,legacyNumbers.theme.flowGrid);
+      const bad = structuredClone(legacy);
+      Object.assign(bad.theme, {showSidebarTitle:'false',showSidebar:'false',showTime:null,showLogoText:0,showGroupCount:'1',customLogoText:null});
+      assert.ok(validateConfigForSaveV6(bad).errors.includes('theme.showSidebarTitle 必须是布尔值'));
+      const repaired = normalizeConfigV6(bad);
+      assert.equal(repaired.theme.showSidebar, false);
+      assert.equal(repaired.theme.showLogoText, false);
+      assert.equal(repaired.theme.showGroupCount, true);
+      assert.equal(validateConfigForSaveV6(repaired).ok, true);
+      const base = await configRepository.save(bad, {replace:true});
+      const a = structuredClone(base), b = structuredClone(base);
+      a.theme.showSidebarTitle = true;
+      await configRepository.save(a, {base});
+      b.theme.sidebarPos = 'right';
+      await configRepository.save(b, {base});
+      const merged = await configRepository.load();
+      assert.equal(merged.theme.showSidebarTitle, true);
+      assert.equal(merged.theme.sidebarPos, 'right');
+      assert.deepEqual(merged.layout, old.layout);
+    } finally {
+      globalThis.localStorage = previous;
+    }
+  `, {'.vue':'empty'});
+});
+
+test('automatic site marks reject empty sheets while keeping monochrome logos and custom text', async () => {
+  await runBundledTypeScript('placeholder-icon', `
+    import assert from 'node:assert/strict';
+    import {isPlaceholderSample} from '../../../src/shared/utils/iconPlaceholder.ts';
+    import {siteInitials, siteGradient, iconForeground} from '../../../src/shared/utils/brandIcons.ts';
+    const sample = new Uint8ClampedArray(32 * 32 * 4);
+    assert.equal(isPlaceholderSample(sample), true);
+    function box(x,y,w,h) {
+      for (let j=y;j<y+h;j++) for (let i=x;i<x+w;i++) sample[(j*32+i)*4+3]=255;
+    }
+    box(5,1,2,30);
+    box(5,29,22,2);
+    box(25,11,2,19);
+    box(5,1,13,2);
+    box(16,1,2,11);
+    box(16,10,10,2);
+    for (let i=0;i<10;i++) box(16+i,1+i,2,2);
+    assert.equal(isPlaceholderSample(sample), true);
+    box(11,17,10,3);
+    assert.equal(isPlaceholderSample(sample), false);
+    sample.fill(255);
+    assert.equal(isPlaceholderSample(sample), false);
+    assert.equal(siteInitials('文档中心'), '文档');
+    assert.equal(siteInitials('OpenRouter'), 'OR');
+    assert.equal(siteInitials('Web Lab'), 'WL');
+    assert.equal(siteInitials('Alpha'), 'A');
+    assert.equal(iconForeground('#ffffff'),'#101827');
+    assert.equal(iconForeground('#354056'),'#ffffff');
+    assert.equal(siteGradient('A','https://demo.example/a'), siteGradient('B','https://demo.example/b'));
+  `);
 });
 
 test('sidebar active group has stable scroll target', async () => {
@@ -294,13 +468,16 @@ test('interval widgets pause while document is hidden', async () => {
   assert.match(cron, /useVisibilityInterval\(calculateNextRun,\s*1000/);
 });
 
-test('MainGrid measures focus/sidebar container changes on the next frame', async () => {
+test('MainGrid measures focus/sidebar container changes before paint', async () => {
   const grid = await read('src/features/home/components/MainGrid.vue');
   const home = await read('src/features/home/components/HomeMain.vue');
   assert.match(grid, /useDebounceFn/);
-  assert.match(grid, /recalcGridDebounced/);
+  assert.match(grid, /const flowMetrics = computed/);
+  assert.match(grid, /ui\.gridPreview \?\? theme\.flowGrid/);
   assert.match(grid, /scheduleImmediateGridMeasure/);
-  assert.match(grid, /new ResizeObserver\(\(\) => scheduleImmediateGridMeasure\(\)\)/);
+  assert.match(grid, /new ResizeObserver\(\(\[entry\]\) =>/);
+  assert.match(grid, /Math\.floor\(entry\.contentRect\.width\)/);
+  assert.match(grid, /if \(width > 0\) hostWidth\.value = width/);
   assert.match(home, /<MainGrid\s+v-show="!isFocusMode"/);
 });
 
@@ -918,7 +1095,9 @@ test('P3.7 runs runtime consumers on canonical Workspace.tiles only', async () =
   assert.match(searchUtils, /group\.tiles/);
   assert.match(searchBar, /findLocalResults/);
   assert.match(bookmarkExport, /g\.tiles/);
-  assert.match(contextMenu, /getLegacyWidgetType/);
+  const deletion = await read('src/features/confirm-delete/composables/useDeleteConfirm.ts');
+  assert.match(deletion, /getLegacyWidgetType/);
+  assert.doesNotMatch(deletion, /item\?\.widgetType/);
   assert.doesNotMatch(contextMenu, /item\?\.widgetType/);
 
   await runBundledTypeScript('p3-7-runtime-consumer-tile-access', `
@@ -1199,7 +1378,8 @@ test('P4 controls tile appearance and shares sanitized instances', async () => {
   const style = await read('src/core/tiles/style.ts');
   const sharing = await read('src/core/tiles/instanceSharing.ts');
   const host = await read('src/features/home/components/TileHost.vue');
-  const menu = await read('src/features/context-menu/components/ContextMenu.vue');
+  const transfer = await read('src/features/context-menu/components/TileTransfer.vue');
+  const advanced = await read('src/features/settings/components/tabs/AdvancedTab.vue');
   const panel = await read('src/features/context-menu/components/ContextMenuPanel.vue');
   const registry = await read('src/core/tiles/registry.ts');
   const external = await read('src/core/tiles/externalDefinition.ts');
@@ -1215,12 +1395,14 @@ test('P4 controls tile appearance and shares sanitized instances', async () => {
   assert.match(host, /tileStyleOverrideToCssVars/);
   assert.match(host, /:style="tileStyleVars"/);
   assert.match(host, /recover-tile/);
-  assert.match(menu, /exportTileInstanceForShare/);
-  assert.match(menu, /importTileInstanceToGroup/);
-  assert.match(menu, /\.voidtile-instance/);
-  assert.match(panel, /导出卡片实例/);
-  assert.match(panel, /导入卡片实例/);
-  assert.match(panel, /实例外观/);
+  assert.match(transfer, /exportTileInstanceForShare/);
+  assert.match(transfer, /importTileInstanceToGroup/);
+  assert.match(transfer, /\.voidtile-instance/);
+  assert.match(advanced, /<TileTransfer/);
+  assert.doesNotMatch(panel, /实例|导出|导入|展开更多|更多选项|PhDotsThree/);
+  assert.match(panel, /网站外观/);
+  assert.match(panel, /卡片外观/);
+  assert.match(panel, /移出文件夹/);
   assert.match(panel, /stylePreset/);
   assert.doesNotMatch(panel, /重置外观/);
   assert.match(registry, /styleable: DEFAULT_TILE_STYLEABLE/);
@@ -1570,7 +1752,7 @@ test('P6 audits package repository installs and preserves sync restore intent', 
     import {evaluatePackageReleaseGate, evaluateTileInstallReleaseGate} from '../../../src/core/tiles/packageReleaseGate.ts';
     import {createTilePackageRepositoryRecord, normalizeTilePackageRepository} from '../../../src/core/tiles/packageRepository.ts';
     import {createConfigV6SyncExport, mergeConfigV6SyncExportWithLocal, restoreConfigV6FromSyncExportWithReport} from '../../../src/core/sync/v6Channel.ts';
-    import {createSyncRecoveryRecords, ignoreSyncRecoveryRecord, resolveSyncRecoveryRecord} from '../../../src/core/sync/recovery.ts';
+    import {createSyncRecoveryRecords, ignoreSyncRecoveryRecord, resolveSyncRecoveryRecord, takeMissingPackageRecords, restoreMissingPackageRecords} from '../../../src/core/sync/recovery.ts';
     import {classifyRevisionConflict, mergeTilesByRevision} from '../../../src/core/sync/revisionMerge.ts';
     import {normalizeConfigV6} from '../../../src/core/config/v6.ts';
     import {defaultConfig} from '../../../src/core/config/default.ts';
@@ -1706,6 +1888,18 @@ test('P6 audits package repository installs and preserves sync restore intent', 
     assert.ok(restoredMissing.recoveryRecords.some((record) => record.kind === 'missing-package'));
     assert.equal(restoredMissing.config.layout[0].tiles.at(-1).layouts.desktop.w, 2);
 
+    const pendingConfig = structuredClone(restoredMissing.config);
+    const missing = restoredMissing.recoveryRecords.find(record => record.kind === 'missing-package');
+    const other = {...missing, id: 'other-record', workspaceId: 'other-workspace'};
+    pendingConfig.sync.recoveryRecords = [...restoredMissing.recoveryRecords, other];
+    const removed = takeMissingPackageRecords(pendingConfig, missing.workspaceId, missing.tileId);
+    assert.deepEqual(removed, [missing]);
+    assert.ok(pendingConfig.sync.recoveryRecords.includes(other));
+    assert.ok(pendingConfig.sync.recoveryRecords.some(record => record.kind === 'install-intent-restored'));
+    restoreMissingPackageRecords(pendingConfig, removed);
+    restoreMissingPackageRecords(pendingConfig, removed);
+    assert.deepEqual(takeMissingPackageRecords(pendingConfig, missing.workspaceId), [missing]);
+
     const recoveredFromTrust = await recoverMissingTilePackagesFromTrustIndex(
       restoredMissing.config.tileInstalls,
       exported.tileInstallIntents,
@@ -1722,6 +1916,9 @@ test('P6 audits package repository installs and preserves sync restore intent', 
     assert.equal(recoveredFromTrust.nextInstalls['external:demo/audit-card'].source, 'official');
     assert.equal(recoveredFromTrust.nextInstalls['external:demo/audit-card'].audit.status, 'trusted');
     assert.equal(recoveredFromTrust.nextInstalls['external:demo/audit-card'].views.cover.type, 'stack');
+    pendingConfig.tileInstalls = recoveredFromTrust.nextInstalls;
+    restoreMissingPackageRecords(pendingConfig, removed);
+    assert.ok(!pendingConfig.sync.recoveryRecords.some(record => record.id === missing.id));
     assert.equal(createSyncRecoveryRecords({...restoredMissing.config, tileInstalls: recoveredFromTrust.nextInstalls}, {now: 206}).some((record) => record.kind === 'missing-package'), false);
 
     const restoredWithLocalPackage = restoreConfigV6FromSyncExportWithReport(exported, {
@@ -1813,6 +2010,13 @@ test('P6 audits package repository installs and preserves sync restore intent', 
         ],
       }],
     });
+    const automatic = structuredClone(overlapConfig);
+    automatic.layout[0].workspaceLayout.mode = 'flow';
+    assert.equal(createSyncRecoveryRecords(automatic).some(r=>r.kind === 'layout-overlap'), false);
+    automatic.layout[0].workspaceLayout.mode = 'canvas';
+    automatic.layout[0].folders = [{id:'one',title:'常用'}];
+    automatic.layout[0].tiles[1].folderId = 'one';
+    assert.equal(createSyncRecoveryRecords(automatic).some(r=>r.kind === 'layout-overlap'), false);
     const overlapRecords = createSyncRecoveryRecords(overlapConfig, {now: 901});
     assert.equal(overlapRecords.some((record) => record.kind === 'layout-overlap'), true);
     const ignoredRecords = ignoreSyncRecoveryRecord(overlapRecords, overlapRecords[0].id);
@@ -2172,8 +2376,12 @@ test('delete snapshots clone serializable config data without structuredClone', 
   const contextMenu = await read('src/features/context-menu/components/ContextMenu.vue');
   const grid = await read('src/features/home/components/MainGrid.vue');
 
-  assert.match(contextMenu, /cloneConfigSnapshot/);
-  assert.match(grid, /cloneConfigSnapshot/);
+  const deletion = await read('src/features/confirm-delete/composables/useDeleteConfirm.ts');
+  const folder = await read('src/features/home/components/FolderDialog.vue');
+  for (const source of [contextMenu, grid, folder]) assert.match(source, /useDeleteConfirm\(\)/);
+  assert.match(deletion, /cloneConfigSnapshot\(item\)/);
+  assert.match(deletion, /cloneConfigSnapshot\(parent\)/);
+  assert.doesNotMatch(deletion, /structuredClone/);
   assert.doesNotMatch(contextMenu, /structuredClone/);
   assert.doesNotMatch(grid, /structuredClone/);
 
@@ -2352,6 +2560,117 @@ test('main wheel navigation switches groups only at scroll boundaries', async ()
   assert.match(wheel, /data-wheel-lock="true"/);
 });
 
+test('continuous navigation restores the masthead only for the first group', async () => {
+  await runBundledTypeScript('rail-first-group', `
+    import assert from 'node:assert/strict';
+    import {useAppGroupNavigation} from '../../../src/app/composables/useAppGroupNavigation.ts';
+    const globals = ['window','document','requestAnimationFrame'];
+    const defaults = globals.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
+    const groups = [{id:'one'},{id:'two'}];
+    const main = {
+      scrollTop:100,
+      scrollTo({top}) { this.scrollTop = top; },
+      getBoundingClientRect:()=>({top:0}),
+      querySelectorAll:()=>groups.map(({id},i)=>({
+        dataset:{groupSectionId:id},
+        getBoundingClientRect:()=>({top:300+i*500-main.scrollTop})
+      }))
+    };
+    try {
+      globalThis.document = {querySelector:()=>main};
+      globalThis.window = {setTimeout, clearTimeout, getComputedStyle:()=>({scrollMarginTop:'96px'})};
+      globalThis.requestAnimationFrame = fn=>fn();
+      const navigation = useAppGroupNavigation({
+        getGroups:()=>groups, getGroupTitle:()=>'', announce:()=>{},
+        shouldUseContinuousScroll:()=>true,isWheelDisabled:()=>false
+      });
+      try {
+        navigation.selectGroupId('two');
+        assert.equal(main.scrollTop,704);
+        navigation.selectGroupId('one');
+        assert.equal(main.scrollTop,0);
+        assert.equal(navigation.activeGroupId.value,'one');
+      } finally { navigation.unmount(); }
+    } finally {
+      globals.forEach((key,i)=>defaults[i] ? Object.defineProperty(globalThis,key,defaults[i]) : delete globalThis[key]);
+    }
+  `);
+});
+
+test('group wheel responds on the strip, preserves long pages, locked controls and horizontal gestures', async () => {
+  const navigation = await read('src/features/navigation/components/GroupMenu.vue');
+  assert.match(navigation, /<nav[^>]*data-group-strip/);
+  assert.doesNotMatch(navigation, /<nav[^>]*data-wheel-lock/);
+  await runBundledTypeScript('group-wheel-gestures', `
+    import assert from 'node:assert/strict';
+    import {useBoundaryGroupWheel} from '../../../src/shared/composables/useBoundaryGroupWheel.ts';
+    const globals = ['window','document','WheelEvent','HTMLInputElement'];
+    const defaults = globals.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
+    let listener, selected, disabled = false;
+    const main = {scrollTop:0, scrollHeight:1000, clientHeight:480, overflowY:'auto'};
+    const pointer = {tagName:'SPAN', parentElement:main, locked:false, strip:false, closest(selector) {
+      if(selector.includes('data-wheel-lock')) return this.locked ? pointer : null;
+      if(selector.includes('data-group-strip')) return this.strip ? pointer : null;
+      if(selector.includes('data-wheel-boundary-switch')) return main;
+      return null;
+    }};
+    try {
+    globalThis.window = {
+      addEventListener(type,callback){listener=callback;},
+      removeEventListener(){listener=undefined;}, getComputedStyle:el=>el, innerHeight:800
+    };
+    globalThis.document = {elementFromPoint:()=>pointer, querySelector:()=>null};
+    globalThis.WheelEvent = {DOM_DELTA_LINE:1, DOM_DELTA_PAGE:2};
+    globalThis.HTMLInputElement = class {};
+    const nav = useBoundaryGroupWheel({
+      getGroups:()=>[{id:'a'},{id:'b'},{id:'c'}],getActiveGroupId:()=> 'a',
+      isDisabled:()=>disabled,setActiveGroupId:id=>selected=id
+    });
+    const roll = (options={}) => {
+      let consumed = false;
+      listener({target:pointer,deltaY:100,deltaX:0,deltaMode:0,cancelable:true,preventDefault(){consumed=true;},...options});
+      return consumed;
+    };
+    nav.mount();
+    assert.equal(roll(),false);
+    pointer.strip=true;
+    assert.equal(roll({ctrlKey:true}),false);
+    assert.equal(roll({deltaX:120}),false);
+    pointer.locked=true;
+    assert.equal(roll(),false);
+    pointer.locked=false;
+    disabled=true;
+    assert.equal(roll(),false);
+    disabled=false;
+    assert.equal(roll(),true);
+    assert.equal(selected,'b');
+    selected='';
+    roll();
+    assert.equal(selected,'');
+    nav.unmount();nav.mount();
+    pointer.strip=false;
+    assert.equal(roll({deltaY:-100}),true);
+    assert.equal(selected,'c');
+    nav.unmount();nav.mount();
+    main.scrollTop=520;
+    selected='';
+    pointer.overflowY='auto';pointer.scrollHeight=100;pointer.clientHeight=50;pointer.scrollTop=50;
+    assert.equal(roll(),false);
+    assert.equal(selected,'');
+    pointer.overflowY='visible';
+    roll({deltaY:24});assert.equal(selected,'');
+    roll({deltaY:25,cancelable:false});assert.equal(selected,'b');
+    nav.unmount();
+    assert.equal(listener,undefined);
+    } finally {
+      globals.forEach((key,i)=>{
+        if(defaults[i]) Object.defineProperty(globalThis,key,defaults[i]);
+        else delete globalThis[key];
+      });
+    }
+  `);
+});
+
 test('normalizeConfig preserves and repairs core config shape', async () => {
   await runBundledTypeScript('normalize-config', `
     import assert from 'node:assert/strict';
@@ -2410,7 +2729,10 @@ test('P1 supports fixed-unit grids and persists canvas layout bridge fields', as
   const menuPanel = await read('src/features/context-menu/components/ContextMenuPanel.vue');
   const layoutActions = await read('src/stores/config/layoutActions.ts');
 
-  assert.match(grid, /gridTemplateColumns: `repeat\(\$\{metrics\.cols\}, \$\{metrics\.unit\}px\)`/);
+  assert.match(grid, /mixedColumns\(sizes, metrics\.cols\)/);
+  assert.match(grid, /startFlowResize/);
+  assert.doesNotMatch(grid, /v-for="lane in lanes/);
+  assert.match(grid, /gridTemplateColumns: `repeat\(\$\{cols\}, \$\{metrics\.unit\}px\)`/);
   assert.match(grid, /gridColumnStart: placement\.x \+ 1/);
   assert.match(grid, /startCanvasGesture/);
   assert.match(grid, /toggleCanvasLayout/);
@@ -2548,6 +2870,109 @@ test('config import validation rejects non-config JSON before normalize', async 
   `);
 });
 
+test('bookmark folders round-trip through HTML and the browser API without duplicating sites', async () => {
+  await runBundledTypeScript('bookmark-folder-roundtrip', `
+    import assert from 'node:assert/strict';
+    import {parse} from 'parse5';
+
+    // Use the HTML5 parser bundled with web-ext for the DOM operations used by the importer.
+    const textOf = node => node.value || (node.childNodes || []).map(textOf).join('');
+    const element = node => ({
+      tagName: (node.tagName || '').toUpperCase(),
+      children: (node.childNodes || []).filter(child => child.tagName).map(element),
+      get textContent() {return textOf(node)},
+      hasAttribute: name => node.attrs.some(attr => attr.name === name.toLowerCase()),
+      getAttribute: name => node.attrs.find(attr => attr.name === name)?.value,
+    });
+    const bar = {id: '1', title: '书签栏', children: []};
+    const nodes = new Map([[bar.id, bar]]);
+    const previous = {chrome: globalThis.chrome, DOMParser: globalThis.DOMParser};
+    globalThis.DOMParser = class {
+      parseFromString(html) {return {body: element(parse(html))}}
+    };
+    globalThis.chrome = {
+      runtime: {},
+      bookmarks: {
+        getTree: cb => cb([{id: '0', children: [structuredClone(bar)]}]),
+        getChildren: (id, cb) => cb(structuredClone(nodes.get(id).children)),
+        create(details, cb) {
+          const node = {id: String(nodes.size + 1), ...details};
+          if (!details.url) node.children = [];
+          nodes.get(details.parentId).children.push(node);
+          nodes.set(node.id, node);
+          cb({...node});
+        },
+      },
+    };
+    try {
+      const {createBookmarkActions} = await import('../../../src/stores/config/bookmarkActions.ts');
+      const {exportBookmarksToHtml} = await import('../../../src/core/bookmarks/export.ts');
+      const {readBrowserBookmarkGroups, writeGroupsToBrowser} =
+        await import('../../../src/core/bookmarks/browserBookmarks.ts');
+      const {parseBookmarkContent} = await import('../../../src/shared/utils/bookmarkImporter.ts');
+      const {createWorkspace, createSiteTile} = await import('../../../src/core/tiles/tileAccess.ts');
+      const layout = [createWorkspace({
+        id: 'main', title: '常用',
+        folders: [{id: 'a', title: '日常 & 邮件'}, {id: 'b', title: '工作'}, {id: 'c', title: '空文件夹'}],
+        tiles: [
+          createSiteTile({id: 'home', title: '首页', url: 'https://home.test'}),
+          createSiteTile({id: 'mail', folderId: 'a', title: '<邮件>', url: 'https://mail.test/?a=1&b=2', remark: '备注 & 说明'}),
+          createSiteTile({id: 'work', folderId: 'b', title: '工作站点', url: 'https://work.test'}),
+        ],
+      })];
+      const actions = layout => createBookmarkActions({value: {layout}}, async () => {});
+      const verify = restored => {
+        assert.equal(restored.length, 1);
+        const [group] = restored;
+        assert.equal(group.title, '常用');
+        assert.deepEqual(group.folders.map(f => f.title), ['日常 & 邮件', '工作', '空文件夹']);
+        assert.equal(group.tiles.length, 3);
+        assert.equal(group.tiles[0].folderId, undefined);
+        assert.equal(group.tiles[1].folderId, group.folders[0].id);
+        assert.equal(group.tiles[1].title, '<邮件>');
+        assert.equal(group.tiles[1].url, 'https://mail.test/?a=1&b=2');
+        assert.equal(group.tiles[2].folderId, group.folders[1].id);
+      };
+
+      const html = exportBookmarksToHtml({layout});
+      assert.match(html, /&lt;邮件&gt;/);
+      assert.equal(parseBookmarkContent(html).totalCount, 3);
+      const fromHtml = [];
+      const importer = actions(fromHtml);
+      assert.equal(importer.importBookmarks(html).count, 3);
+      verify(fromHtml);
+      assert.equal(fromHtml[0].tiles[1].remark, '备注 & 说明');
+      assert.equal(importer.importBookmarks(html).skippedExisting, 3);
+      assert.equal(fromHtml.length, 1);
+      const original = '<DL><DT><H3>平铺</H3><DL><DT><A HREF="https://old.test">旧站</A></DL></DL>';
+      assert.equal(importer.importBookmarks(original).count, 1);
+      assert.equal(fromHtml[1].folders, undefined);
+      const deep = '<DL><DT><H3 PERSONAL_TOOLBAR_FOLDER="true">栏</H3><DL><DT><H3>开发</H3><DL>' +
+        '<DT><H3>库</H3><DL><DT><H3>文档</H3><DL><DT><A HREF="https://doc.test">文档</A></DL></DL></DL></DL></DL>';
+      assert.equal(importer.importBookmarks(deep).count, 1);
+      assert.equal(fromHtml[2].title, '开发');
+      assert.equal(fromHtml[2].folders[0].title, '库 / 文档');
+
+      const snapshot = actions(layout).collectBookmarkGroupsForBrowser();
+      assert.deepEqual(await writeGroupsToBrowser(snapshot), {addedBookmarks: 3, createdFolders: 5, skipped: 0});
+      assert.deepEqual(await writeGroupsToBrowser(snapshot), {addedBookmarks: 0, createdFolders: 0, skipped: 3});
+      const browserGroups = await readBrowserBookmarkGroups();
+      const fromBrowser = [];
+      const merger = actions(fromBrowser);
+      assert.equal(merger.mergeBrowserBookmarkGroups(browserGroups).added, 3);
+      verify(fromBrowser);
+      assert.equal(merger.mergeBrowserBookmarkGroups(await readBrowserBookmarkGroups()).skipped, 3);
+      const extra = {title: '补充', url: 'https://extra.test', folderId: 'new-id'};
+      const update = [{title: '常用', items: [extra], folders: [{id: 'new-id', title: '工作'}]}];
+      assert.equal(merger.mergeBrowserBookmarkGroups(update).mergedGroups, 1);
+      assert.equal(fromBrowser[0].folders.length, 3);
+      assert.equal(fromBrowser[0].tiles.at(-1).folderId, fromBrowser[0].folders[1].id);
+    } finally {
+      Object.assign(globalThis, previous);
+    }
+  `);
+});
+
 test('bookmark HTML import dedupe skips existing and in-file duplicate URLs', async () => {
   await runBundledTypeScript('bookmark-import-dedup', `
     import assert from 'node:assert/strict';
@@ -2590,7 +3015,6 @@ test('bookmark HTML import dedupe skips existing and in-file duplicate URLs', as
 test('sidebar visibility setting is normalized and wired through layout components', async () => {
   const types = await read('src/core/config/types.ts');
   const defaults = await read('src/core/config/default.ts');
-  const normalize = await read('src/core/config/normalize.ts');
   const app = await read('src/App.vue');
   const home = await read('src/features/home/components/HomeMain.vue');
   const sidebar = await read('src/features/navigation/components/SideBar.vue');
@@ -2600,7 +3024,13 @@ test('sidebar visibility setting is normalized and wired through layout componen
   assert.match(types, /showSidebar: boolean/);
   assert.match(defaults, /showSidebar:\s*true/);
   assert.match(defaults, /version:\s*15/);
-  assert.match(normalize, /showSidebar:\s*typeof input\.theme\?\.showSidebar === 'boolean'/);
+  await runBundledTypeScript('sidebar-visibility', `
+    import assert from 'node:assert/strict';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    for (const flag of [true, false, 'true', 'false', undefined, null]) {
+      assert.equal(normalizeConfig({theme:{showSidebar:flag}}).theme.showSidebar, flag !== false && flag !== 'false');
+    }
+  `);
   assert.match(app, /showSidebarNav/);
   assert.match(app, /:show="!isFocusMode && showSidebarNav"/);
   assert.match(home, /showSidebar: boolean/);
@@ -2611,10 +3041,225 @@ test('sidebar visibility setting is normalized and wired through layout componen
   assert.match(layoutTab, /v-model="store\.config\.theme\.showSidebar"/);
 });
 
+test('site entry normalizes bare hosts, flags invalid lines and keeps one occurrence per URL', async () => {
+  await runBundledTypeScript('site-entry', `
+    import assert from 'node:assert/strict';
+    import {normalizeShortcutUrl,parseShortcutList} from '../../../src/shared/ui/dialogs/siteDraft.ts';
+    assert.equal(normalizeShortcutUrl('localhost:3333/path'),'https://localhost:3333/path');
+    assert.equal(normalizeShortcutUrl('http://intranet:80/'),'http://intranet/');
+    assert.equal(normalizeShortcutUrl('javascript:alert(1)'),'');
+    assert.equal(normalizeShortcutUrl('chrome://extensions/'),'chrome://extensions/');
+    const result=parseShortcutList(['github.com My Projects','https://github.com/ duplicate','', '192.168.0.3', 'bad://url','www.example.com'].join(String.fromCharCode(10)));
+    assert.deepEqual(result.errors,[5]);
+    assert.deepEqual(result.sites.map(s=>s.title),['My Projects','192.168.0.3','Example']);
+  `);
+});
+
+test('home grid applies live spacing across new, classic and canvas profiles', async () => {
+  await runBundledTypeScript('modern-grid', `
+    import assert from 'node:assert/strict';
+    import {getFlowGridMetrics, getGridMetrics, cloneDefaultWorkspaceLayout, measureTilePixels} from '../../../src/core/tiles/gridMetrics.ts';
+    import {iconDensityPresets as appearanceDensities} from '../../../src/core/theme/densityPresets.ts';
+    const modern = {homeStyle:'modern',...appearanceDensities.normal};
+    const pitch = x => x.unit + x.gap;
+    for(const [width,cols,step] of [[1100,11,96],[1240,12,99],[1328,13,101],[1880,16,115],[2000,16,118]]) {
+      const m = getFlowGridMetrics(width, 'desktop', modern);
+      assert.equal(m.cols, cols);
+      assert.equal(pitch(m), step);
+    }
+    assert.equal(getFlowGridMetrics(358,'mobile',modern).cols,4);
+    assert.equal(pitch(getFlowGridMetrics(1184,'desktop',{...modern,...appearanceDensities.compact,density:'compact'})),83);
+    for (const w of [260,300,358,684,728,983,984,1184,1890]) {
+      for(const gap of [0,12,14,16,24,30,48]) {
+        const m = getFlowGridMetrics(w,'desktop',{...modern,gap});
+        assert.ok(m.gap >= gap && m.gap <= 60);
+        if (w < 560) assert.equal(m.gap, gap);
+        else assert.equal(pitch(m)-gap, pitch(getFlowGridMetrics(w,'desktop',{...modern,gap:0})));
+        assert.ok(measureTilePixels(m.cols,1,m).width <= w);
+        assert.deepEqual(getFlowGridMetrics(w,'desktop',{...modern,homeStyle:'classic',gap}),m);
+      }
+    }
+    const canvas = cloneDefaultWorkspaceLayout();
+    canvas.mode = 'canvas';
+    canvas.profiles.desktop.gap = 35;
+    assert.equal(getGridMetrics(1184,'desktop',canvas).gap,35);
+  `);
+});
+
+test('wide flow grids use space for names, widgets and up to 16 stable columns', async () => {
+  await runBundledTypeScript('responsive-grid', `
+    import assert from 'node:assert/strict';
+    import {getFlowGridMetrics, measureTilePixels, resolveLayoutProfileId} from '../../../src/core/tiles/gridMetrics.ts';
+    for (const homeStyle of ['modern', 'classic']) {
+      const theme = {homeStyle, iconSize:50, iconTextSize:13, gap:10};
+      const wide = getFlowGridMetrics(2000, 'desktop', theme);
+      assert.deepEqual(wide, {cols:16, unit:92, gap:20, profile:'desktop'});
+      assert.ok(wide.unit > getFlowGridMetrics(1050, 'tablet', theme).unit);
+      assert.equal((wide.cols-1)*(wide.unit+wide.gap)+theme.iconSize,1730);
+      for (const density of ['compact','normal']) {
+        let last = 0;
+        for (let width=720; width<=2200; width++) {
+          const m = getFlowGridMetrics(width, 'desktop', {...theme,density});
+          assert.ok(m.cols >= last && measureTilePixels(m.cols,1,m).width <= width);
+          last = m.cols;
+        }
+      }
+      for (const width of [190,222,270,288,358,488,559,560,768,832,1050,1174,1330,1728,2000]) {
+        for (const iconSize of [44,50,60,96]) for (const gap of [6,10,16,48,60]) {
+          const m = getFlowGridMetrics(width, resolveLayoutProfileId(width, width < 768), {...theme,iconSize,gap});
+          assert.ok(m.gap >= gap && m.gap <= 60);
+          assert.ok(m.unit >= iconSize);
+          assert.ok(m.cols >= 1 && m.cols <= (width < 560 ? 4 : 16));
+          assert.ok(measureTilePixels(m.cols,1,m).width <= width);
+        }
+      }
+    }
+  `);
+});
+
+test('independent flow controls preserve automatic values, widget dimensions and narrow window fallback', async () => {
+  await runBundledTypeScript('flow-controls', `
+    import assert from 'node:assert/strict';
+    import {getFlowGridMetrics, normalizeFlowGrid, measureTilePixels} from '../../../src/core/tiles/gridMetrics.ts';
+    const theme = {iconSize:50, iconTextSize:13, gap:10, gridMaxWidth:2000};
+    const layout = (options, w=1920) => getFlowGridMetrics(w, 'desktop', theme, options);
+    const auto = layout({});
+    assert.deepEqual(layout(undefined), auto);
+    const x = layout({columnGap:32});
+    assert.equal(x.gap,32);
+    assert.equal(x.rowGap,auto.gap);
+    const y = layout({rowGap:0});
+    assert.deepEqual(y,{...auto,rowGap:0});
+    const custom = layout({columnGap:36,rowGap:12,columns:9});
+    assert.equal(custom.cols,9);
+    assert.deepEqual(measureTilePixels(2,3,custom),{width:custom.unit*2+36,height:custom.unit*3+24});
+    const fit = layout({columns:10,width:1100});
+    assert.equal(fit.cols,10);
+    assert.equal(Math.round(measureTilePixels(fit.cols,1,fit).width),1100);
+    assert.equal(layout({columns:20},2560).cols,20);
+    assert.deepEqual(normalizeFlowGrid({columns:50,rowGap:-5,columnGap:0,width:Infinity,other:2}), {columns:24,rowGap:0,columnGap:0});
+    for (const n of [1,4,10,16,24]) for (const gap of [undefined,0,12,96]) {
+      const prefs = {columns:n, columnGap:gap, rowGap:28, width:1800};
+      for (const width of [190,240,320,360,550,820,1400,1920,2560]) {
+        const m = layout(prefs,width);
+        assert.ok(m.cols >= 1 && m.cols <= n);
+        assert.ok(m.unit >= theme.iconSize && m.gap >= 0);
+        assert.equal(m.rowGap ?? m.gap,28);
+        if(gap!=null) assert.equal(m.gap,gap);
+        assert.ok(measureTilePixels(m.cols,1,m).width <= Math.min(width,1800)+1e-6);
+      }
+      assert.equal(prefs.columns,n);
+    }
+  `);
+});
+
+test('flow layout settings round trip without changing stored canvas coordinates or legacy sync state', async () => {
+  await runBundledTypeScript('flow-config', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    import {normalizeConfigV6} from '../../../src/core/config/v6.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {hashConfig} from '../../../src/core/sync/hash.ts';
+    const base = normalizeConfigV6(migrateV5ToV6(normalizeConfig(defaultConfig),{deviceId:'grid',migratedAt:1}).config);
+    base.layout[0].workspaceLayout.mode = 'canvas';
+    const next = structuredClone(base);
+    delete base.theme.flowGrid;
+    assert.equal(hashConfig(base),hashConfig(next));
+    const prefs = {columnGap:0,rowGap:42,columns:9,width:1160,align:'right'};
+    next.theme.flowGrid = prefs;
+    const saved = normalizeConfigV6(JSON.parse(JSON.stringify(next)));
+    assert.deepEqual(saved.theme.flowGrid,prefs);
+    assert.deepEqual(saved.layout, base.layout);
+    assert.notEqual(hashConfig(base),hashConfig(saved));
+    saved.theme.flowGrid = {};
+    assert.equal(hashConfig(saved),hashConfig(base));
+  `);
+});
+
+test('new installs start with six brands and legacy users keep their layout and preferences', async () => {
+  await runBundledTypeScript('modern-defaults', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    import {normalizeConfigV6} from '../../../src/core/config/v6.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {getSiteBrandPreset} from '../../../src/shared/utils/brandIcons.ts';
+    import {hashConfig} from '../../../src/core/sync/hash.ts';
+    const migrate = v => normalizeConfigV6(migrateV5ToV6(normalizeConfig(v),{deviceId:'home',migratedAt:1}).config);
+    const home = migrate(defaultConfig);
+    assert.equal(home.theme.homeStyle,'modern');
+    assert.equal(home.theme.sidebarWidth,54);
+    assert.equal(home.theme.wheelSwitch,true);
+    const adjusted = migrate({...defaultConfig,theme:{...defaultConfig.theme,sidebarWidth:66,sidebarOpacity:65,wheelSwitch:false,sidebarAutoHide:true,sidebarIconsOnly:true,rememberGroup:true}});
+    for(const key of ['sidebarAutoHide','sidebarIconsOnly','rememberGroup']) assert.equal(adjusted.theme[key],true);
+    assert.equal(adjusted.theme.sidebarWidth,66);
+    assert.equal(adjusted.theme.sidebarOpacity,65);
+    assert.equal(adjusted.theme.wheelSwitch,false);
+    assert.equal(home.theme.centerNav,true);
+    assert.equal(home.layout.length,1);
+    assert.equal(home.layout[0].tiles.length,6);
+    for (const t of home.layout[0].tiles) {
+      assert.equal(t.tileType,'site');
+      assert.equal(t.iconType,'auto');
+      assert.ok(getSiteBrandPreset(t)?.svg,t.title);
+    }
+    const old = structuredClone(defaultConfig);
+    delete old.theme.homeStyle;
+    delete old.theme.centerNav;
+    delete old.theme.homeBackground;
+    Object.assign(old.theme,{sidebarPos:'right',showWidgetName:false,showIconName:false,techFont:false,accent:'#5D4A63'});
+    Object.assign(old.layout[0].items[0], {iconType:'text',iconValue:'自选'});
+    const previous = migrate(old);
+    assert.equal(previous.theme.homeStyle,'classic');
+    assert.equal(previous.layout[0].tiles[0].iconValue,'自选');
+    assert.equal(getSiteBrandPreset(previous.layout[0].tiles[0]),null);
+    const canonical = structuredClone(previous);
+    delete canonical.theme.homeStyle;
+    assert.equal(normalizeConfigV6(canonical).theme.homeStyle,'classic');
+    for(const position of ['center','left','right','top','bottom']) {
+      const snapshot = structuredClone(previous);
+      Object.assign(snapshot.theme,{homeStyle:'modern',centerNav:position==='center',homeBackground:'mist'});
+      if(position!=='center')snapshot.theme.sidebarPos=position;
+      const saved=normalizeConfigV6(snapshot);
+      assert.equal(saved.theme.centerNav ? 'center' : saved.theme.sidebarPos, position);
+      assert.equal(saved.theme.homeBackground,'mist');
+      assert.equal(saved.theme.showWidgetName,false);
+      assert.equal(saved.theme.showIconName,false);
+      assert.equal(saved.theme.accent,'#5D4A63');
+      assert.deepEqual(saved.layout,previous.layout);
+      assert.notEqual(hashConfig(saved),hashConfig(previous));
+    }
+  `);
+});
+
+test('short rows follow the group header or the user alignment and square shortcuts scale down together', async () => {
+  await runBundledTypeScript('align-shortcuts', `
+    import assert from 'node:assert/strict';
+    import {normalizeFlowGrid,resolveGridAlignment,shortcutSize} from '../../../src/core/tiles/gridMetrics.ts';
+    import {fitSize} from '../../../src/core/tiles/mixedGrid.ts';
+    assert.equal(resolveGridAlignment(undefined,true),'left');
+    assert.equal(resolveGridAlignment({},false),'center');
+    assert.deepEqual(normalizeFlowGrid({columnGap:'0',rowGap:'27',columns:'11',width:' '}),{columnGap:0,rowGap:27,columns:11});
+    assert.deepEqual(normalizeFlowGrid({align:'invalid',columns:7}),{columns:7});
+    for(const align of ['left','right','center']){
+      for(const grouped of [true,false]) assert.equal(resolveGridAlignment(normalizeFlowGrid({align}),grouped),align);
+    }
+    assert.deepEqual(shortcutSize({w:99,h:99}),{w:4,h:3});
+    assert.equal(shortcutSize({w:NaN,h:2}),undefined);
+    const size = shortcutSize({w:3,h:3});
+    for (const cols of [1,2,3,8,16]){
+      assert.deepEqual(fitSize(size,cols),{w:Math.min(3,cols),h:Math.min(3,cols)});
+    }
+    assert.deepEqual(fitSize({w:1,h:2},1),{w:1,h:2});
+    assert.deepEqual(fitSize({w:4,h:2},3),{w:3,h:2});
+  `,{'.vue':'empty'});
+});
+
 test('icon density settings update concrete layout parameters', async () => {
   const iconTab = await read('src/features/settings/components/tabs/IconTab.vue');
-
-  assert.match(iconTab, /applyIconDensityPreset/);
+  const appearance = await read('src/features/settings/components/tabs/AppearanceTab.vue');
+  for (const source of [iconTab,appearance]) assert.match(source, /<DensityPicker/);
   assert.doesNotMatch(iconTab, /store\.config\.theme\.density\s*=\s*val/);
 
   await runBundledTypeScript('icon-density-presets', `
@@ -2625,32 +3270,18 @@ test('icon density settings update concrete layout parameters', async () => {
     const clone = (value) => JSON.parse(JSON.stringify(value));
     const config = clone(defaultConfig);
 
-    applyIconDensityPreset(config.theme, 'compact');
-    assert.equal(config.theme.density, 'compact');
-    assert.equal(config.theme.iconSize, 48);
-    assert.equal(config.theme.radius, 12);
-    assert.equal(config.theme.gap, 14);
-    assert.equal(config.theme.iconTextSize, 11);
-    assert.equal(config.theme.showIconName, false);
-    assert.equal(config.theme.showWidgetName, false);
-
-    applyIconDensityPreset(config.theme, 'normal');
-    assert.equal(config.theme.density, 'normal');
-    assert.equal(config.theme.iconSize, 60);
-    assert.equal(config.theme.radius, 16);
-    assert.equal(config.theme.gap, 24);
-    assert.equal(config.theme.iconTextSize, 12);
-    assert.equal(config.theme.showIconName, true);
-    assert.equal(config.theme.showWidgetName, true);
-
-    applyIconDensityPreset(config.theme, 'comfortable');
-    assert.equal(config.theme.density, 'comfortable');
-    assert.equal(config.theme.iconSize, 78);
-    assert.equal(config.theme.radius, 22);
-    assert.equal(config.theme.gap, 30);
-    assert.equal(config.theme.iconTextSize, 13);
-    assert.equal(config.theme.showIconName, true);
-    assert.equal(config.theme.showWidgetName, true);
+    const theme = config.theme;
+    assert.equal(theme.iconSize,60);
+    theme.flowGrid={columns:8,width:1060,columnGap:25,rowGap:30,align:'right'};
+    theme.showWidgetName=false;
+    for (const [density,size,radius,gap,text] of [['compact',50,14,12,12],['normal',60,17,16,13],['comfortable',72,20,22,14]]) {
+      applyIconDensityPreset(theme,density);
+      assert.equal(theme.density,density);
+      assert.deepEqual([theme.iconSize,theme.radius,theme.gap,theme.iconTextSize],[size,radius,gap,text]);
+      assert.equal(theme.showIconName,true);
+      assert.equal(theme.showWidgetName,false);
+      assert.deepEqual(theme.flowGrid,{columns:8,width:1060,align:'right'});
+    }
   `);
 });
 
@@ -2662,7 +3293,8 @@ test('view templates never replace user groups or sites', async () => {
   assert.doesNotMatch(templates, /starterLayoutId/);
   assert.match(tab, /applyTemplatePreset/);
   assert.doesNotMatch(tab, /使用初始布局|替换并应用|会被替换|初始布局/);
-  assert.match(templates, /历史常规/);
+  assert.doesNotMatch(templates, /历史常规|旧版默认|旧默认/);
+  assert.match(templates, /单组浏览/);
 
   await runBundledTypeScript('view-template-preserves-layout', `
     import assert from 'node:assert/strict';
@@ -2723,7 +3355,7 @@ test('view templates never replace user groups or sites', async () => {
     assert.equal(config.layout, layoutRef);
     assert.deepEqual(config.layout, beforeLayout);
     assert.equal(config.theme.density, 'compact');
-    assert.equal(config.theme.iconSize, 48);
+    assert.equal(config.theme.iconSize, 50);
 
     applyTemplatePreset(config, 'regular');
     assert.equal(config.layout, layoutRef);
@@ -3447,8 +4079,149 @@ test('cross-tab persistence keeps concurrent additions in the real repository pa
       ['site-a', 'site-b'],
     );
 
+    // A confirmed JSON import replaces groups and preserves device-only runtime state.
+    const replacement = clone(base);
+    replacement.layout[0].id = 'restored';
+    replacement.layout[0].tiles.push(createTile('backup', 'https://backup.example'));
+    replacement.runtime.sandbox.enabled = true;
+    tabA.config.value.runtime.terminal_buffer.buffer = 'local memo';
+    assert.equal(await tabA.persistence.replaceFromBackup(replacement),true);
+    const restored = await configRepository.load();
+    assert.deepEqual(restored.layout.map(g=>g.id),['restored']);
+    assert.equal(restored.runtime.terminal_buffer.buffer,'local memo');
+    assert.equal(restored.runtime.sandbox.enabled,false);
+    await tabB.persistence.refreshConfig();
+    assert.deepEqual(tabB.config.value.layout.map(g=>g.id), ['restored']);
+    tabA.config.value.layout[0].title = 'edited';
+    await tabA.persistence.flushConfig();
+    assert.deepEqual((await configRepository.load()).layout.map(g=>g.title),['edited']);
+    const broken = clone(replacement);
+    broken.layout.push(clone(broken.layout[0]));
+    assert.equal(await tabA.persistence.replaceFromBackup(broken), false);
+    assert.equal(tabA.config.value.layout[0].title,'edited');
+
     tabA.persistence.destroy();
     tabB.persistence.destroy();
+  `);
+});
+
+test('search resolves web, local folders and explicit tools without leaking private commands', async () => {
+  await runBundledTypeScript('search-actions', `
+    import assert from 'node:assert/strict';
+    import {findLocalResults} from '../../../src/core/search/searchUtils.ts';
+    import {resolveSearch} from '../../../src/core/search/searchActions.ts';
+    import {availableTools} from '../../../src/core/search/toolCatalog.ts';
+
+    const engines = [
+      {id: 'bing', name: 'Bing', url: 'https://bing.com/?q='},
+      {id: 'google', name: 'Google', url: 'https://google.com/search?q={query}&hl=zh'},
+      {id: 'custom', name: 'Custom', url: 'https://example.com/find/%s'},
+    ];
+    const site = {id:'site', tileType:'site', title:'Vue', url:'https://vuejs.org', tags:['框架'], remark:'前端'};
+    const layout = [
+      {id:'a', title:'常用', tiles:[site, {tileType:'builtin:calendar', title:'日历'}]},
+      {id:'b', title:'开发', folders:[{id:'docs', title:'文档'}], tiles:[
+        {...site, id:'linked', folderId:'docs'},
+        {...site, id:'api', title:'参考手册', url:'https://example.org', folderId:'docs'},
+        {...site, id:'invalid', title:'Invalid', url:'javascript:alert(1)'},
+      ]},
+    ];
+    const context = {
+      engines, currentEngineId:'bing', preferences:{enableHistory:true, enableTerminal:true},
+      isPrivate: value => value.toLowerCase() === ':void',
+      findSites: term => findLocalResults(layout, term, 6, 'b'),
+    };
+    const query = term => resolveSearch(term, context);
+    assert.deepEqual(query('   '), []);
+    assert.deepEqual(query(' :VOID '), []);
+    assert.equal(query('中文 & 空格')[0].url, engines[0].url + encodeURIComponent('中文 & 空格'));
+    assert.equal(query('!g head & tail')[0].url, 'https://google.com/search?q=head%20%26%20tail&hl=zh');
+    assert.equal(query('!custom a/b')[0].url, 'https://example.com/find/a%2Fb');
+    assert.equal(query('github.com?tab=stars')[0].url, 'https://github.com?tab=stars');
+    assert.equal(query('localhost:3000/docs')[0].url, 'http://localhost:3000/docs');
+    assert.equal(query('https://example.net/a')[0].kind, 'goto');
+    assert.equal(query('github')[0].kind, 'search');
+    assert.equal(query('github')[1].url, 'https://github.com');
+    assert.equal(query('Invalid').some(result => result.kind === 'goto'), false);
+    assert.equal(query('constructor').length, 1);
+    assert.equal(query('Vue').length, 2);
+    assert.equal(query('Vue')[1].site.id, 'linked');
+    assert.deepEqual(query('文档').slice(1).map(action => action.site.groupName), ['开发 / 文档', '开发 / 文档']);
+    assert.equal(query('前端')[1].kind, 'goto');
+    assert.equal(query('框架')[1].kind, 'goto');
+    assert.equal(query('日历').some(action => action.kind === 'goto'), false);
+    assert.equal(query('Base64')[0].kind, 'search');
+    assert.equal(query('Base64')[1].id, 'base64');
+    assert.equal(query('@AI 解释计时器')[0].query, '解释计时器');
+    assert.equal(query('@ai')[0].query, '');
+    assert.equal(query('@air')[0].kind, 'search');
+    assert.equal(query('普通搜索').some(action => action.kind === 'ai'), false);
+    assert.equal(resolveSearch('test', {...context, engines:[]})[0].kind, 'settings');
+    const localOnly = {...context, findSites: () => assert.fail('工具和隐私指令不查询站点')};
+    for (const tool of availableTools(context.preferences)) {
+      const hits = resolveSearch('> ' + tool.id, localOnly);
+      assert.equal(hits[0].id, tool.id);
+      assert.ok(hits.every(item => item.kind === 'tool' && !item.url));
+    }
+    assert.equal(resolveSearch('>工具', localOnly)[0].id, 'tools');
+    assert.equal(resolveSearch('>未收录的工具', localOnly)[0].id, 'tools');
+    assert.deepEqual(resolveSearch('>cron', {...localOnly, isPrivate: () => true}), []);
+    const noHistory = {...localOnly, preferences:{enableHistory:false, enableTerminal:false}};
+    assert.equal(resolveSearch('>', noHistory).some(item => ['history', 'terminal'].includes(item.id)), false);
+  `);
+});
+
+test('search keyboard selection wraps and accepts Enter only after IME composition', async () => {
+  assert.match(await read('src/App.vue'), /shouldExitHomeMode\(event\)/);
+  assert.match(await read('src/features/widgets/builtins/search/SearchBar.vue'), /data-home-search/);
+  await runBundledTypeScript('search-keyboard', `
+    import assert from 'node:assert/strict';
+    import {shouldExitHomeMode} from '../../../src/app/shell/homeModeEscape.ts';
+    import {searchKeyAction} from '../../../src/core/search/searchActions.ts';
+    const key = (name, selected = 0, extra = {}) => searchKeyAction({key:name, ...extra}, false, 3, selected);
+    assert.equal(key('ArrowDown', null), 0);
+    assert.equal(key('ArrowUp', null), 2);
+    assert.equal(key('ArrowDown', 2), 0);
+    assert.equal(key('ArrowUp', 0), 2);
+    assert.equal(key('ArrowDown', 0), 1);
+    assert.equal(key('Enter', 1), 'run');
+    assert.equal(key('Enter', 1, {isComposing:true}), undefined);
+    assert.equal(key('Enter', 1, {keyCode:229}), undefined);
+    assert.equal(key('Enter', 1, {repeat:true}), undefined);
+    assert.equal(searchKeyAction({key:'Enter'}, true, 4, 2), undefined);
+    assert.equal(key('ArrowUp', 0, {isComposing:true}), undefined);
+    assert.equal(searchKeyAction({key:'ArrowDown'}, false, 0, null), undefined);
+
+    const html = globalThis.HTMLElement, input = globalThis.HTMLInputElement;
+    try {
+      globalThis.HTMLElement = class {closest() {return this;}};
+      globalThis.HTMLInputElement = class extends HTMLElement {
+        value = '';
+        hasAttribute(name) {return name === 'data-home-search';}
+        getAttribute() {return 'false';}
+      };
+      const target = new HTMLInputElement();
+      const escape = (extra = {}) => shouldExitHomeMode({key:'Escape', target, ...extra});
+      assert.equal(escape(), true);
+      assert.equal(escape({defaultPrevented:true}), false);
+      assert.equal(escape({isComposing:true}), false);
+      assert.equal(escape({keyCode:229}), false);
+      assert.equal(escape({repeat:true}), false);
+      assert.equal(escape({target:new HTMLElement()}), false);
+      target.value = '保留搜索内容';
+      assert.equal(escape(), false);
+      target.value = '';
+      target.getAttribute = () => 'true';
+      assert.equal(escape(), false);
+      target.getAttribute = () => 'false';
+      target.hasAttribute = () => false;
+      assert.equal(escape(), false);
+    } finally {
+      if (html) globalThis.HTMLElement = html;
+      else delete globalThis.HTMLElement;
+      if (input) globalThis.HTMLInputElement = input;
+      else delete globalThis.HTMLInputElement;
+    }
   `);
 });
 
@@ -3484,6 +4257,588 @@ test('automatic icons use website identity and refresh saved browser favicon tar
   `);
 });
 
+test('site folders preserve non-site slots, concurrent additions, move targets and revisions', async () => {
+  await runBundledTypeScript('site-folder-actions', `
+    import assert from 'node:assert/strict';
+    import {createWorkspace, createSiteTile, createComponentTile} from '../../../src/core/tiles/tileAccess.ts';
+    import {
+      dissolveFolder, moveIntoGroup, normalizeSiteFolders, reorderFolderSites, saveFolder, setFolder, sitesIn,
+    } from '../../../src/core/tiles/siteFolders.ts';
+
+    const site = id => createSiteTile({id, title:id, url:'https://' + id + '.test/'});
+    const group = createWorkspace({id:'a', tiles:[site('first'), createComponentTile('calendar', {id:'cal'}), site('second'), site('third')]});
+    const destination = createWorkspace({id:'b', folders:[{id:'docs', title:'文档'}]});
+    const tools = {id:'tools', title:' 工具 '};
+    const ids = list => list.map(item => item.id);
+    const [first, calendar, second, third] = group.tiles;
+    const revision = first.revision.sequence;
+    assert.equal(saveFolder(group, tools, ['first', 'cal', 'third'], [], true), true);
+    assert.deepEqual(group.folders, [{id:'tools', title:'工具'}]);
+    assert.deepEqual(ids(sitesIn(group)), ['second']);
+    assert.deepEqual(ids(sitesIn(group, tools.id)), ['first', 'third']);
+    assert.equal(first.revision.sequence, revision + 1);
+    assert.equal(calendar.folderId, undefined);
+    assert.equal(saveFolder(group, tools, [], [], true), false);
+    assert.equal(saveFolder(group, {id:'x', title:'工具'}, [], [], true), false);
+    assert.equal(saveFolder(group, {id:'x', title:'  '}, [], [], true), false);
+    assert.equal(saveFolder(group, {id:'missing', title:'更多'}, [], [], false), false);
+    assert.equal(reorderFolderSites(group, tools.id, ['first', 'first']), false);
+    assert.equal(reorderFolderSites(group, tools.id, ['second', 'first']), false);
+    assert.equal(reorderFolderSites(group, tools.id, ['third']), false);
+    assert.equal(reorderFolderSites(group, tools.id, ['third', 'first']), true);
+    assert.deepEqual(ids(group.tiles), ['third', 'cal', 'second', 'first']);
+    assert.equal(group.tiles[1], calendar);
+
+    // The editing dialog was opened before another tab added "second".
+    setFolder(second, tools.id);
+    assert.equal(saveFolder(group, {id:tools.id, title:'开发工具'}, ['third'], ['first','third'], false), true);
+    assert.deepEqual(ids(sitesIn(group, tools.id)), ['third', 'second']);
+    assert.deepEqual(ids(sitesIn(group)), ['first']);
+    assert.equal(moveIntoGroup(group, destination, 'third', 'unknown'), false);
+    assert.equal(moveIntoGroup(group, destination, 'cal', 'docs'), false);
+    assert.equal(moveIntoGroup(group, createWorkspace({id:'c', tiles:[site('third')]}), 'third'), false);
+    assert.deepEqual(ids(group.tiles), ['third', 'cal', 'second', 'first']);
+    assert.equal(moveIntoGroup(group, destination, 'third', 'docs'), true);
+    assert.equal(destination.tiles[0], third);
+    assert.equal(third.folderId, 'docs');
+    assert.ok(destination.revision.sequence > 1);
+    assert.equal(moveIntoGroup(destination, group, 'third', tools.id, 0), true);
+    assert.deepEqual(ids(group.tiles), ['third', 'cal', 'second', 'first']);
+    assert.equal(moveIntoGroup(group, group, 'third'), true);
+    assert.equal(third.folderId, undefined);
+    assert.equal(dissolveFolder(group, tools.id), true);
+    assert.equal(dissolveFolder(group, tools.id), false);
+    assert.deepEqual(ids(sitesIn(group)), ['third', 'second', 'first']);
+    assert.deepEqual(ids(group.tiles), ['third', 'cal', 'second', 'first']);
+    setFolder(first, 'missing');
+    setFolder(third, 'docs');
+    const valid = normalizeSiteFolders([null, {}, {id:'docs', title:' 资料 '}, {id:'docs', title:'重复'}, {id:'x',title:''}], group.tiles);
+    assert.deepEqual(valid, [{id:'docs', title:'资料'}]);
+    assert.equal(first.folderId, undefined);
+    assert.equal(third.folderId, 'docs');
+  `);
+});
+
+test('folder previews, two-site merge eligibility and display preferences survive a sync round trip', async () => {
+  await runBundledTypeScript('site-folder-merge-display', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6} from '../../../src/core/config/v6.ts';
+    import {buildConfigV6SyncPayload, restoreConfigV6FromSyncExport} from '../../../src/core/sync/v6Channel.ts';
+    import {createWorkspace, createSiteTile, createComponentTile} from '../../../src/core/tiles/tileAccess.ts';
+    import {canMergeSites, insertSiteAtEdge, folderPreviewColumns, suggestFolderName, saveFolder, sitesIn, dissolveFolder} from '../../../src/core/tiles/siteFolders.ts';
+    import {hashConfig} from '../../../src/core/sync/hash.ts';
+    const site=id=>createSiteTile({id,title:id,url:'https://'+id+'.test/'});
+    const cfg = normalizeConfigV6(migrateV5ToV6(JSON.parse(JSON.stringify(defaultConfig)),{deviceId:'test',migratedAt:1}).config);
+    const group = createWorkspace({id:'home', title:'常用', tiles:[site('a'), createComponentTile('calendar',{id:'c'}), site('b'),site('d')]});
+    cfg.layout=[group];
+    assert.ok(insertSiteAtEdge(group,'a','b','after'));
+    assert.deepEqual(group.tiles.map(t=>t.id),['b','c','a','d']);
+    assert.ok(insertSiteAtEdge(group,'a','b','before'));
+    assert.equal(insertSiteAtEdge(group,'a','c','before'),false);
+    assert.equal(canMergeSites(group,'a','b'),true);
+    for(const id of ['a','c','unknown','']) assert.equal(canMergeSites(group,'a',id),false);
+    assert.ok(saveFolder(group,{id:'f',title:suggestFolderName(group)},['a','b'],[],true));
+    group.folders[0].preview='2x2';
+    const desktop = {...group.tiles[0].layouts.desktop};
+    group.tiles[0].flowSize={w:2,h:1};
+    assert.equal(suggestFolderName(group),'新建文件夹 2');
+    assert.equal(canMergeSites(group,'d','a'),false);
+    assert.equal(insertSiteAtEdge(group,'d','b','after'),false);
+    assert.deepEqual(sitesIn(group,'f').map(x=>x.id),['a','b']);
+    assert.deepEqual([0,1,2,4,5,9,12].map(n=>folderPreviewColumns(n,'auto')),[2,2,2,2,3,3,3]);
+    assert.equal(folderPreviewColumns(12,'2x2'),2);
+    assert.equal(folderPreviewColumns(2,'3x3'),3);
+    const prev=hashConfig(cfg);
+    cfg.theme.folderGrid='3x3';assert.notEqual(hashConfig(cfg),prev);
+    const next=hashConfig(cfg);
+    cfg.theme.folderLabel='right';assert.notEqual(hashConfig(cfg),next);
+    const restored=restoreConfigV6FromSyncExport(JSON.parse(buildConfigV6SyncPayload(cfg)));
+    assert.equal(restored.layout[0].folders[0].preview,'2x2');
+    assert.deepEqual(restored.layout[0].tiles[0].flowSize,{w:2,h:1});
+    assert.deepEqual(restored.layout[0].tiles[0].layouts.desktop,desktop);
+    assert.equal(restored.theme.folderGrid,'3x3');
+    assert.equal(restored.theme.folderLabel,'right');
+    restored.theme.folderGrid='bad';delete restored.theme.folderLabel;
+    const normalized=normalizeConfigV6(restored);
+    assert.equal(normalized.theme.folderGrid,'auto');
+    assert.equal(normalized.theme.folderLabel,'bottom');
+    assert.ok(dissolveFolder(group,'f'));
+    assert.equal(canMergeSites(group,'d','a'),true);
+    assert.deepEqual(group.tiles.map(x=>x.id),['a','c','b','d']);
+  `);
+});
+
+test('V6 folders round-trip through backups, repair invalid references and merge tab edits', async () => {
+  await runBundledTypeScript('site-folder-backup-merge', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {mergeConfigV6ThreeWay, mergeConfigV6WithPersisted} from '../../../src/core/config/localMerge.ts';
+    import {buildConfigV6SyncPayload, mergeConfigV6SyncExportWithLocal, restoreConfigV6FromSyncExport} from '../../../src/core/sync/v6Channel.ts';
+    import {createWorkspace, createSiteTile, createComponentTile} from '../../../src/core/tiles/tileAccess.ts';
+    import {dissolveFolder, moveIntoGroup, saveFolder, sitesIn} from '../../../src/core/tiles/siteFolders.ts';
+    import {hashConfig} from '../../../src/core/sync/hash.ts';
+
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const group = config => config.layout[0];
+    const ids = (config, folder) => sitesIn(group(config), folder).map(site => site.id);
+    const newSite = id => createSiteTile({id, title:id, url:'https://' + id + '.test/'});
+    const base = normalizeConfigV6(migrateV5ToV6(clone(defaultConfig), {deviceId:'folder', migratedAt:1}).config);
+    const folder = {id:'docs', title:'文档'};
+    base.layout = [createWorkspace({id:'home', title:'常用', tiles:[newSite('aa'), createComponentTile('calendar',{id:'cal'}), newSite('bb')]})];
+    assert.equal('folders' in group(normalizeConfigV6(base)), false);
+    const stored = clone(base);
+    assert.ok(saveFolder(group(stored), folder, ['aa'], [], true));
+    assert.ok(saveFolder(group(stored), {id:'empty', title:'空文件夹'}, [], [], true));
+    assert.notEqual(hashConfig(base), hashConfig(stored));
+    const normalized = normalizeConfigV6(stored);
+    assert.equal(validateConfigForSaveV6(normalized).ok, true);
+    const restored = restoreConfigV6FromSyncExport(JSON.parse(buildConfigV6SyncPayload(normalized)));
+    assert.deepEqual(restored.layout, normalized.layout);
+    assert.deepEqual(ids(restored, 'docs'), ['aa']);
+    assert.deepEqual(ids(restored), ['bb']);
+    assert.equal(group(restored).folders[1].id, 'empty');
+
+    const invalid = clone(stored);
+    group(invalid).folders.push(folder);
+    group(invalid).tiles[0].folderId = 'missing';
+    const errors = validateConfigForSaveV6(invalid).errors;
+    assert.ok(errors.some(message => message.includes('.folders')));
+    assert.ok(errors.some(message => message.includes('.folderId')));
+    const repaired = normalizeConfigV6(invalid);
+    assert.deepEqual(ids(repaired), ['aa','bb']);
+    assert.deepEqual(group(repaired).folders, group(stored).folders);
+    assert.equal(validateConfigForSaveV6(repaired).ok, true);
+
+    const local = clone(stored), remote = clone(stored);
+    assert.ok(saveFolder(group(local), {...folder, title:'开发文档'}, ['aa','bb'], ['aa'], false));
+    group(remote).tiles[2].title = '新标题';
+    assert.ok(saveFolder(group(remote), {id:'personal', title:'个人'}, [], [], true));
+    const merged = mergeConfigV6ThreeWay(stored, local, remote);
+    assert.equal(group(merged).folders.find(item => item.id === 'docs').title, '开发文档');
+    assert.ok(group(merged).folders.some(item => item.id === 'personal'));
+    assert.deepEqual(ids(merged, 'docs'), ['aa','bb']);
+    assert.equal(group(merged).tiles[2].title, '新标题');
+    const removed = clone(stored);
+    assert.ok(dissolveFolder(group(removed), 'docs'));
+    const adding = clone(stored);
+    group(adding).tiles.push(createSiteTile({...newSite('cc'), folderId:'docs'}));
+    for (const [left, right] of [[removed, adding], [adding, removed]]) {
+      const after = mergeConfigV6ThreeWay(stored, left, right);
+      assert.equal(validateConfigForSaveV6(after).ok, true);
+      assert.deepEqual(ids(after), ['aa','bb','cc']);
+      assert.deepEqual(group(after).folders, [{id:'empty', title:'空文件夹'}]);
+    }
+    assert.deepEqual(ids(adding, 'docs'), ['aa','cc']);
+
+    // A boot-time save from a stale snapshot has no baseline and cannot imply a deletion.
+    const stale = clone(base);
+    group(stale).tiles[0].title = '修改后的站点';
+    assert.ok(saveFolder(group(stale), {id:'work', title:'工作'}, ['bb'], [], true));
+    const fallback = mergeConfigV6WithPersisted(adding, stale);
+    assert.equal(validateConfigForSaveV6(fallback).ok, true);
+    assert.deepEqual(ids(fallback,'docs'), ['aa','cc']);
+    assert.deepEqual(ids(fallback,'work'), ['bb']);
+    assert.equal(group(fallback).tiles[0].title, '修改后的站点');
+    assert.equal(group(fallback).folders.length, 3);
+
+    // Each device created a folder with different members. Keep both referenced
+    // folders without resurrecting an empty folder removed by the newer device.
+    const deviceA = clone(stored), deviceB = clone(base);
+    assert.ok(saveFolder(group(deviceB), {id:'work', title:'工作'}, ['bb'], [], true));
+    group(deviceB).revision.sequence = group(deviceA).revision.sequence + 1;
+    for (const [left, right] of [[deviceA, deviceB], [deviceB, deviceA]]) {
+      const after = mergeConfigV6SyncExportWithLocal(left, JSON.parse(buildConfigV6SyncPayload(right))).config;
+      assert.deepEqual(ids(after, 'docs'), ['aa']);
+      assert.deepEqual(ids(after, 'work'), ['bb']);
+      assert.deepEqual(group(after).folders.map(item => item.id), ['work', 'docs']);
+    }
+
+    const original = clone(stored);
+    original.layout.push(createWorkspace({id:'other', title:'开发', folders:[{id:'dev', title:'工具'}]}));
+    const moving = clone(original), renaming = clone(original);
+    assert.ok(moveIntoGroup(group(moving), moving.layout[1], 'aa', 'dev'));
+    group(renaming).tiles[0].title = '并发改名';
+    for (const [left, right] of [[moving, renaming], [renaming, moving]]) {
+      const after = mergeConfigV6ThreeWay(original, left, right);
+      assert.equal(validateConfigForSaveV6(after).ok, true);
+      assert.deepEqual(ids(after, 'docs'), []);
+      assert.deepEqual(sitesIn(after.layout[1], 'dev').map(site => site.title), ['并发改名']);
+      assert.equal(after.layout.flatMap(g => g.tiles).filter(site => site.id === 'aa').length, 1);
+    }
+    assert.equal(group(moving).tiles.length, 2);
+    assert.equal(moving.layout[1].tiles[0].title, 'aa');
+    const legacy = clone(original);
+    legacy.layout[1].tiles.push({...newSite('aa'), url:'https://another.test/'});
+    const preserved = mergeConfigV6ThreeWay(legacy, clone(legacy), clone(legacy));
+    assert.deepEqual(preserved.layout.map(g => g.tiles[0].url), ['https://aa.test/', 'https://another.test/']);
+  `);
+});
+
+test('mixed grid keeps folder members hidden and preserves manual order, spans and canvas profiles', async () => {
+  await runBundledTypeScript('mixed-grid', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {buildConfigV6SyncPayload,restoreConfigV6FromSyncExport} from '../../../src/core/sync/v6Channel.ts';
+    import {createWorkspace,createSiteTile,createComponentTile} from '../../../src/core/tiles/tileAccess.ts';
+    import {saveFolder,sitesIn} from '../../../src/core/tiles/siteFolders.ts';
+    import {desktopEntries,insertDesktopEntry,positionMergedFolder,fitSize,mixedColumns} from '../../../src/core/tiles/mixedGrid.ts';
+    const site = id => createSiteTile({id,title:id,url:'https://'+id+'.test/'});
+    const group = createWorkspace({id:'home',title:'常用',tiles:[site('a'),createComponentTile('calendar',{id:'c'}),site('b'),site('d'),site('e')]});
+    const ids = group => desktopEntries(group).map(e=>e.id);
+    const legacy = createWorkspace({id:'old',title:'旧分组',tiles:[site('1'),site('2'),site('3'),createComponentTile('calendar',{id:'cal'})]});
+    assert.deepEqual(ids(legacy),['1','2','3','cal']);
+    assert.ok(insertDesktopEntry(legacy,'cal','1','before'));
+    assert.deepEqual(ids(legacy),['cal','1','2','3']);
+    assert.equal(legacy.tiles[0].id,'cal');
+    assert.ok(insertDesktopEntry(legacy,'cal','3','after'));
+    assert.deepEqual(ids(legacy),['1','2','3','cal']);
+    const initial = desktopEntries(group);
+    saveFolder(group,{id:'one',title:'日常'},['a','d'],[],true);
+    positionMergedFolder(group,initial,'a','d','one');
+    assert.deepEqual(ids(group),['c','b','folder:one','e']);
+    assert.ok(insertDesktopEntry(group,'folder:one','c','before'));
+    assert.ok(insertDesktopEntry(group,'c','b','after'));
+    assert.ok(insertDesktopEntry(group,'e','folder:one','before'));
+    assert.deepEqual(ids(group),['e','folder:one','b','c']);
+    assert.deepEqual(sitesIn(group,'one').map(t=>t.id),['a','d']);
+    assert.equal(insertDesktopEntry(group,'a','c','after'),false);
+    assert.equal(insertDesktopEntry(group,'e','bad','before'),false);
+    group.folders[0].flowSize={w:3,h:3};
+    group.tiles.find(tile=>tile.id==='e').flowSize={w:3,h:3};
+    group.folders[0].layouts={desktop:{x:2,y:3,w:2,h:2},mobile:{x:0,y:0,w:1,h:1}};
+    const cfg = normalizeConfigV6(migrateV5ToV6(JSON.parse(JSON.stringify(defaultConfig)),{deviceId:'test',migratedAt:1}).config);
+    cfg.layout=[group];
+    const normalized = normalizeConfigV6(cfg);
+    assert.equal(validateConfigForSaveV6(normalized).ok,true);
+    const restored = restoreConfigV6FromSyncExport(JSON.parse(buildConfigV6SyncPayload(normalized))).layout[0];
+    assert.deepEqual(ids(restored),ids(group));
+    assert.deepEqual(restored.folders,group.folders);
+    assert.equal(restored.workspaceLayout.manualOrder,true);
+    assert.deepEqual(fitSize(restored.folders[0].flowSize,2),{w:2,h:2});
+    assert.deepEqual(fitSize(restored.folders[0].flowSize,16),{w:3,h:3});
+    assert.deepEqual(restored.tiles.find(tile=>tile.id==='e').flowSize,{w:3,h:3});
+    const small = {w:1,h:1}, big = {w:2,h:2};
+    assert.equal(mixedColumns([big,small,small,small,small],18),4);
+    assert.equal(mixedColumns([big,small,small],2),2);
+    assert.equal(mixedColumns([small,big,small,big,small,big,small,small],14),9);
+    assert.equal(mixedColumns([small,small,big],12),4);
+    group.tiles.push(site('folder:one'));
+    assert.equal(new Set(ids(group)).size,5);
+    group.sortKey='name';
+    assert.equal(insertDesktopEntry(group,'e','c','after'),false);
+  `,{'.vue':'empty'});
+});
+
+test('day cards use local dates, validate imports and handle polar days and nights', async () => {
+  await runBundledTypeScript('day-cards', `
+    import assert from 'node:assert/strict';
+    import {solarDay,defaultCity,readSolarCity,localDate,daysUntil,periodProgress} from '../../../src/features/widgets/builtins/day-cards/calendarMath.ts';
+    const now = new Date(2024,1,29,23,59);
+    assert.deepEqual(periodProgress(new Date(2024,0,1)).map(p=>p.fraction),[0,0,0,0]);
+    assert.equal(periodProgress(new Date(2024,1,15,12))[2].fraction,0.5);
+    assert.equal(periodProgress(new Date(2024,6,2))[3].fraction,0.5);
+    assert.equal(localDate(now),'2024-02-29');
+    assert.equal(daysUntil('2024-03-01',now),1);
+    assert.equal(daysUntil('2024-02-28',now),-1);
+    assert.equal(daysUntil('2024-02-29',now),0);
+    assert.equal(daysUntil('2025-02-29',now),null);
+    assert.equal(readSolarCity({...defaultCity,timezone:'invalid'}),null);
+    assert.equal(readSolarCity({...defaultCity,latitude:120}),null);
+    const summer = new Date('2026-06-21T04:00:00Z');
+    const bj = solarDay(defaultCity,summer);
+    assert.ok(bj.light && bj.rise.startsWith('04:') && bj.set.startsWith('19:') && bj.minutes > 880);
+    assert.equal(solarDay(defaultCity,new Date('2026-06-20T17:00:00Z')).rise, bj.rise);
+    const north = {...defaultCity,latitude:80,longitude:15,timezone:'Europe/Oslo'};
+    assert.equal(solarDay(north,summer).phase,'极昼');
+    assert.equal(solarDay(north,new Date('2026-12-21T12:00:00Z')).phase,'极夜');
+  `);
+});
+
+test('IP cards share pending requests, preserve usable cache and report failed refresh', async () => {
+  await runBundledTypeScript('ip-cards', `
+    import assert from 'node:assert/strict';
+    import {fetchIpInfo} from '../../../src/features/widgets/builtins/ip-info/ipInfoData.ts';
+    const data = new Map();
+    globalThis.localStorage = {getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return Response.json({ip:'203.0.113.8',connection:{isp:'Example',asn:65538}});
+    };
+    const items = await Promise.all([fetchIpInfo(true),fetchIpInfo(true),fetchIpInfo(false)]);
+    assert.equal(calls,1);
+    assert.equal(items[0].isp,'Example');
+    assert.equal(items[1].asn,'65538');
+    assert.equal((await fetchIpInfo()).ip,'203.0.113.8');
+    assert.equal(calls,1);
+    globalThis.fetch = async () => {calls++;return Response.json({success:false})};
+    await assert.rejects(fetchIpInfo(true));
+    assert.equal(calls,4);
+    assert.equal((await fetchIpInfo()).ip,'203.0.113.8');
+  `);
+});
+
+test('card picker searches all builtins, separates advanced recovery and persists per-instance choices', async () => {
+  await runBundledTypeScript('card-catalog', `
+    import assert from 'node:assert/strict';
+    import {widgetRegistry} from '../../../src/core/registry/widgets.ts';
+    import {filterCards, missingPackages, pickerTabs, resolvePickerGroup} from '../../../src/features/widgets/components/widget-panel/cardCatalog.ts';
+    import {readWeatherCity, locationKey} from '../../../src/features/widgets/builtins/weather/weatherCity.ts';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {createSiteActions} from '../../../src/stores/config/siteActions.ts';
+    import {createLayoutActions} from '../../../src/stores/config/layoutActions.ts';
+    const byType = (tab, query='') => filterCards(widgetRegistry, tab, query).map(item => item.type);
+    assert.deepEqual(byType('featured'), ['calendar','terminal_buffer','weather','photo_wall','daylight','ip_info','milestone','time_progress']);
+    assert.equal(byType('more').length, 5);
+    assert.equal(byType('game').length, 4);
+    assert.equal(byType('tools').length, 6);
+    assert.equal(byType('legacy').length, 3);
+    assert.deepEqual(pickerTabs, ['featured','more','tools','game']);
+    for (const tab of pickerTabs) {
+      assert.deepEqual(byType(tab,' 照片墙 '), ['photo_wall']);
+      assert.deepEqual(byType(tab,'BaSe64'), ['base64_codec']);
+      assert.deepEqual(byType(tab,'便签'), ['terminal_buffer']);
+      for (const widget of widgetRegistry) assert.ok(byType(tab,widget.label).includes(widget.type));
+    }
+    const oldGroups = [{id:'first'},{id:'current'}];
+    assert.equal(resolvePickerGroup(oldGroups,'current'), 'current');
+    assert.equal(resolvePickerGroup(oldGroups,'deleted'), 'first');
+    assert.equal(resolvePickerGroup([],'deleted'), '');
+    const groups = [{id:'home',title:'常用',tiles:[
+      {id:'installed',tileType:'external:installed'},
+      {id:'a',tileType:'external:missing',title:'纪念日'},
+      {id:'b',tileType:'builtin:clock'},
+      {id:'c',tileType:'site'},
+    ]}];
+    assert.deepEqual(missingPackages(groups,[{id:'external:installed'}]),[
+      {id:'a',type:'external:missing',group:'常用',groupId:'home',name:'纪念日'},
+    ]);
+    assert.equal(missingPackages(groups,[{id:'external:installed'},{id:'external:missing'}]).length,0);
+
+    const config = {value: normalizeConfigV6(migrateV5ToV6(structuredClone(defaultConfig),{deviceId:'cards',migratedAt:1}).config)};
+    const {addWidget} = createLayoutActions(config, async () => {});
+    const {updateComponentTileSettings} = createSiteActions(config, async () => {});
+    const group = config.value.layout[0].id;
+    const initialOrder = config.value.layout[0].tiles.map(t=>t.id);
+    const cities = [{name:'A',latitude:5,longitude:10},{name:'B',latitude:5,longitude:11}];
+    const ids = cities.map(weatherCity => {
+      const widget = addWidget(group,'weather');
+      assert.equal(updateComponentTileSettings(widget.id,{weatherCity}).success,true);
+      return widget.id;
+    });
+    assert.notEqual(locationKey(cities[0]),locationKey(cities[1]));
+    assert.equal(locationKey(readWeatherCity({name:'A',latitude:120,longitude:0})), 'auto');
+    const dayCards = [
+      ['daylight',{solarCity:{name:'A',latitude:15,longitude:10,timezone:'UTC'}}],
+      ['milestone',{targetDate:'2028-02-29'}],
+      ['milestone',{targetDate:'2025-03-01'}],
+    ].map(([type,settings])=>{
+      const card = addWidget(group,type);
+      assert.equal(updateComponentTileSettings(card.id, settings).success,true);
+      return {id:card.id,type,settings};
+    });
+    const photos = ['first','second'].map(id => {
+      const widget = addWidget(group,'photo_wall');
+      config.value.runtime.photo.widgets[widget.id] = {defaultId:id,items:[{source:'idb',blobKey:id,id,createdAt:1}]};
+      return widget.id;
+    });
+    const restored = normalizeConfigV6(JSON.parse(JSON.stringify(config.value)));
+    assert.equal(validateConfigForSaveV6(restored).ok,true);
+    assert.deepEqual(ids.map(id => readWeatherCity(restored.layout[0].tiles.find(item => item.id === id).settings.weatherCity)),cities);
+    for(const {id,type,settings} of dayCards) {
+      const card = restored.layout[0].tiles.find(t=>t.id===id);
+      assert.equal(card.tileType,'builtin:'+type);
+      assert.deepEqual(card.settings,settings);
+    }
+    assert.deepEqual(photos.map(id => restored.runtime.photo.widgets[id].defaultId),['first','second']);
+    const {desktopEntries} = await import('../../../src/core/tiles/mixedGrid.ts');
+    assert.deepEqual(desktopEntries(restored.layout[0]).map(t=>t.id),[...initialOrder,...ids,...dayCards.map(c=>c.id),...photos]);
+    const second = structuredClone(restored.layout[0]);
+    second.id='canvas';
+    second.tiles = [structuredClone(second.tiles[0])];
+    second.tiles[0].id='canvas-site';
+    second.tiles[0].layouts={desktop:{x:1,y:7,w:1,h:1},mobile:{x:0,y:9,w:2,h:2}};
+    second.workspaceLayout.mode='canvas';
+    config.value.layout.push(second);
+    const last = addWidget('canvas','calendar');
+    assert.equal(last.layouts.desktop.y,8);
+    assert.equal(last.layouts.mobile.y,11);
+    assert.equal(second.tiles.at(-1).id,last.id);
+  `, {'.vue':'empty'});
+});
+
+test('V6 WebDAV honors site moves and the newer workspace order without merging unrelated sites', async () => {
+  await runBundledTypeScript('webdav-moves', `
+    import assert from 'node:assert/strict';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {normalizeConfigV6, validateConfigForSaveV6} from '../../../src/core/config/v6.ts';
+    import {buildConfigV6SyncPayload, mergeConfigV6SyncExportWithLocal} from '../../../src/core/sync/v6Channel.ts';
+    import {createWorkspace, createSiteTile, touchRevision} from '../../../src/core/tiles/tileAccess.ts';
+    import {moveIntoGroup, touchWorkspace} from '../../../src/core/tiles/siteFolders.ts';
+
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const base = normalizeConfigV6(migrateV5ToV6(clone(defaultConfig), {deviceId:'move', migratedAt:1}).config);
+    const site = id => createSiteTile({id, title:id, url:'https://' + id + '.test/', createdAt:100});
+    base.layout = [
+      createWorkspace({id:'home', tiles:[site('aa'), site('bb'), site('cc')]}),
+      createWorkspace({id:'other', folders:[{id:'dest',title:'目标'}], tiles:[site('xx')]}),
+    ];
+    const ids = config => config.layout.map(group => group.tiles.map(tile => tile.id));
+    const bothDirections = (a, b, check) => {
+      const unchanged = JSON.stringify([a,b]);
+      for (const [left, right] of [[a,b], [b,a]]) {
+        const after = mergeConfigV6SyncExportWithLocal(left, JSON.parse(buildConfigV6SyncPayload(right))).config;
+        assert.ok(validateConfigForSaveV6(after).ok);
+        check(after);
+      }
+      assert.equal(JSON.stringify([a,b]), unchanged);
+    };
+    const moved = clone(base);
+    assert.ok(moveIntoGroup(moved.layout[0], moved.layout[1], 'aa', undefined, 0));
+    assert.ok(moved.layout[1].tiles[0].revision.sequence > base.layout[0].tiles[0].revision.sequence);
+    bothDirections(moved, base, after => assert.deepEqual(ids(after), [['bb','cc'],['aa','xx']]));
+
+    const newDestination = clone(base);
+    newDestination.layout.push(createWorkspace({id:'new'}));
+    assert.ok(moveIntoGroup(newDestination.layout[0], newDestination.layout[2], 'bb'));
+    bothDirections(base, newDestination, after => assert.deepEqual(ids(after), [['aa','cc'],['xx'],['bb']]));
+
+    const filed = clone(base), renamed = clone(base);
+    assert.ok(moveIntoGroup(filed.layout[0], filed.layout[1], 'aa', 'dest', 0));
+    renamed.layout[0].tiles[0].title = '并发改名';
+    touchRevision(renamed.layout[0].tiles[0], filed.layout[1].tiles[0].revision.updatedAt + 1);
+    bothDirections(filed, renamed, after => {
+      assert.deepEqual(ids(after), [['bb','cc'],['aa','xx']]);
+      assert.equal(after.layout[1].tiles[0].folderId, 'dest');
+      assert.equal(after.layout[1].tiles[0].title, '并发改名');
+    });
+
+    const sorted = clone(base), edited = clone(base);
+    sorted.layout[0].tiles.reverse();
+    touchWorkspace(sorted.layout[0]);
+    edited.layout[0].tiles[0].title = '独立编辑';
+    touchRevision(edited.layout[0].tiles[0]);
+    edited.layout[0].tiles.push(site('dd'));
+    bothDirections(edited, sorted, after => {
+      assert.deepEqual(ids(after), [['cc','bb','aa','dd'],['xx']]);
+      assert.equal(after.layout[0].tiles[2].title, '独立编辑');
+    });
+
+    for (const patch of [{url:'https://different.test/'}, {createdAt:200}, {id:'different'}]) {
+      const distinct = clone(moved);
+      Object.assign(distinct.layout[1].tiles[0], patch);
+      bothDirections(distinct, base, after => {
+        assert.deepEqual(ids(after), [['bb','cc','aa'],[patch.id || 'aa','xx']]);
+        assert.equal(after.layout[1].tiles[0].url, patch.url || 'https://aa.test/');
+      });
+    }
+    const legacy = clone(base);
+    legacy.layout.push(createWorkspace({id:'legacy',tiles:[site('aa')]}));
+    bothDirections(legacy, moved, after => {
+      assert.deepEqual(ids(after), [['bb','cc','aa'],['aa','xx'],['aa']]);
+    });
+  `);
+});
+
+test('cold boot preserves revisions and commits the first missing-card deletion without losing a concurrent edit', async () => {
+  await runBundledTypeScript('cold-boot-first-delete', `
+    import assert from 'node:assert/strict';
+    import {ref} from 'vue';
+    import {defaultConfig} from '../../../src/core/config/default.ts';
+    import {normalizeConfigV6} from '../../../src/core/config/v6.ts';
+    import {migrateV5ToV6} from '../../../src/core/config/migrateV5ToV6.ts';
+    import {configRepository} from '../../../src/core/config/repository.ts';
+    import {createConfigPersistence} from '../../../src/stores/config/persistence.ts';
+    import {createLifecycleActions} from '../../../src/stores/config/lifecycleActions.ts';
+    import {createLayoutActions} from '../../../src/stores/config/layoutActions.ts';
+    import {createSiteActions} from '../../../src/stores/config/siteActions.ts';
+    import {createWorkspace, createSiteTile, createExternalComponentTile, setTileTitle} from '../../../src/core/tiles/tileAccess.ts';
+    import {touchWorkspace} from '../../../src/core/tiles/siteFolders.ts';
+
+    const previousWindow = globalThis.window;
+    const previousStorage = globalThis.localStorage;
+    const values = new Map();
+    globalThis.window = {addEventListener() {}, removeEventListener() {}};
+    globalThis.localStorage = {
+      getItem(key) {return values.get(key) ?? null;},
+      setItem(key, value) {values.set(key, String(value));},
+      removeItem(key) {values.delete(key);},
+    };
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const initial = normalizeConfigV6(migrateV5ToV6(clone(defaultConfig), {deviceId:'cold', migratedAt:1}).config);
+    initial.layout = [createWorkspace({id:'archive', title:'归档', tiles:[
+      createExternalComponentTile('external:demo/missing', {id:'missing', title:'归档', createdAt:1}),
+      createSiteTile({id:'keep', title:'常用', url:'https://example.test/', createdAt:1}),
+    ]})];
+    const tiles = cfg => cfg.layout[0].tiles;
+
+    async function checkFirstDelete({untitled = false, concurrent = false} = {}) {
+      const seed = clone(initial);
+      if (untitled) delete tiles(seed)[0].title;
+      await configRepository.save(seed, {replace:true});
+      const config = ref(clone(initial));
+      const deps = {config, isLoaded:ref(false), applyingExternal:ref(false), localRevision:ref(0)};
+      const persistence = createConfigPersistence(deps);
+      let save;
+      const saveConfig = () => save = persistence.flushConfig();
+      const {normalizeLayoutItems} = createLayoutActions(config, saveConfig);
+      const {removeSite} = createSiteActions(config, saveConfig);
+      const {loadConfig} = createLifecycleActions({
+        ...deps, rssCache:ref({}), normalizeLayoutItems, saveConfig,
+        markCommittedConfig:persistence.markCommittedConfig, startScheduler() {},
+        onLoadWarning:message => assert.fail(message),
+      });
+      try {
+        await loadConfig();
+        const boot = clone(tiles(config.value));
+        assert.equal(boot[0].tileType, 'external:demo/missing');
+        if (concurrent) {
+          const base = await configRepository.load();
+          const other = clone(base);
+          setTileTitle(tiles(other)[0], '另一页修改');
+          await configRepository.save(other, {base});
+        }
+
+        // Observe exactly the save triggered by removal. A second save masked this regression.
+        touchWorkspace(config.value.layout[0]);
+        removeSite('archive', 'missing');
+        assert.equal(await save, true);
+        const persisted = await configRepository.load();
+        const expected = concurrent ? ['keep','missing'] : ['keep'];
+        for (const snapshot of [persisted, config.value]) {
+          assert.deepEqual(tiles(snapshot).map(tile => tile.id).sort(), expected);
+          if (concurrent) assert.equal(tiles(snapshot).find(tile => tile.id === 'missing').title, '另一页修改');
+        }
+        if (!untitled) assert.deepEqual(boot.map(t => t.revision), tiles(seed).map(t => t.revision));
+        const before = clone(tiles(config.value));
+        normalizeLayoutItems();
+        normalizeLayoutItems();
+        assert.deepEqual(clone(tiles(config.value)), before);
+      } finally {
+        persistence.destroy();
+      }
+    }
+    try {
+      await checkFirstDelete();
+      // Legacy title repair can legitimately mutate the in-memory copy during boot.
+      await checkFirstDelete({untitled:true});
+      await checkFirstDelete({concurrent:true});
+    } finally {
+      globalThis.window = previousWindow;
+      globalThis.localStorage = previousStorage;
+    }
+  `, {'.vue':'empty'});
+});
+
 test('a delayed storage refresh cannot roll back a newly saved appearance', async () => {
   await runBundledTypeScript('persistence-refresh-race', `
     import assert from 'node:assert/strict';
@@ -3517,6 +4872,286 @@ test('a delayed storage refresh cannot roll back a newly saved appearance', asyn
       assert.equal(config.value.layout[0].tiles[0].styleOverride?.elevation,3);
       assert.equal(persisted.layout[0].tiles[0].styleOverride?.elevation,3);
     } finally {persistence.destroy();}
+  `);
+});
+
+test('account vault preserves legacy notes and isolates multiple logins per tile', async () => {
+  await runBundledTypeScript('private-account-notes', `
+    import assert from 'node:assert/strict';
+    import {newAccount, unlockNotes, sealNotes, updateAccounts} from '../../../src/core/privacy/accountNotes.ts';
+    import {newNotesSalt, deriveNotesKey, encryptString} from '../../../src/core/privacy/vaultCrypto.ts';
+    const master = crypto.randomUUID();
+    const first = {id:'tile-test-001',title:'test-site-01',account:'tester@invalid.example',note:'已有的私密备注'};
+    const other = {id:'tile-test-002',title:'test-site-02',account:'',note:'仅有备注的旧记录'};
+    const salt = newNotesSalt();
+    const key = await deriveNotesKey(master,salt);
+    const legacy = {version:1, salt, ciphertext:await encryptString(JSON.stringify({version:1,entries:[first,other]}),key)};
+    const before = JSON.stringify(legacy);
+    const session = await unlockNotes(master,legacy);
+    assert.equal(JSON.stringify(legacy),before);
+    assert.equal(session.key.extractable,false);
+    assert.deepEqual(session.entries.map(e=>[e.tileId,e.account,e.password,e.note]),[
+      [first.id,first.account,'',first.note],[other.id,'','',other.note],
+    ]);
+    const second = {...newAccount(first),label:'工作账号',account:'another@invalid.example',password:' '+crypto.randomUUID()+' '};
+    const list = updateAccounts(session.entries,second);
+    assert.equal(session.entries.length,2);
+    assert.equal(list.filter(e=>e.tileId===first.id).length,2);
+    assert.notEqual(second.id,session.entries[0].id);
+    const envelope = await sealNotes(session,list);
+    assert.equal(envelope.version,2);
+    const encoded = JSON.stringify(envelope);
+    for (const value of [master, first.account, first.note, second.id, second.title, second.tileId, second.label, second.account, second.password.trim()]) {
+      assert.equal(encoded.includes(value), false);
+    }
+    const reopened = await unlockNotes(master, JSON.parse(encoded));
+    assert.deepEqual(reopened.entries,list);
+    const edited = {...reopened.entries[0],password:crypto.randomUUID(),label:'个人'};
+    const afterEdit = updateAccounts(reopened.entries,edited);
+    assert.deepEqual(afterEdit,[edited,session.entries[1],second]);
+    const deleted = updateAccounts(afterEdit,edited,true);
+    assert.deepEqual(deleted,[session.entries[1],second]);
+    const afterDelete = await unlockNotes(master,await sealNotes(reopened,deleted));
+    assert.deepEqual(afterDelete.entries,deleted);
+    assert.equal(afterDelete.entries[1].password,second.password);
+    assert.throws(()=>updateAccounts(list,{...second,tileId:other.id},true));
+    assert.throws(()=>updateAccounts(list,newAccount(first)));
+    assert.throws(()=>updateAccounts(list,{...newAccount(first),password:second.password}));
+    const updated = await sealNotes(reopened,[]);
+    assert.deepEqual((await unlockNotes(master,updated)).entries,[]);
+  `);
+});
+
+test('changing the account master password reseals all records and rejects incorrect unlocks', async () => {
+  await runBundledTypeScript('account-master-change', `
+    import assert from 'node:assert/strict';
+    import {newAccount, unlockNotes, sealNotes} from '../../../src/core/privacy/accountNotes.ts';
+    const oldMaster = crypto.randomUUID(), newMaster = crypto.randomUUID();
+    await assert.rejects(unlockNotes('abc'));
+    const list = ['first','second'].map(account=>({...newAccount({id:'id',title:'site'}),account,password:crypto.randomUUID()}));
+    const initial = await unlockNotes(oldMaster);
+    const old = await sealNotes(initial,list);
+    const session = await unlockNotes(oldMaster,old);
+    assert.notEqual((await sealNotes(session,list)).ciphertext,old.ciphertext);
+    const next = await sealNotes(await unlockNotes(newMaster),session.entries);
+    assert.notEqual(next.salt,old.salt);
+    assert.deepEqual((await unlockNotes(newMaster,next)).entries,list);
+    await assert.rejects(unlockNotes(oldMaster,next));
+    await assert.rejects(unlockNotes(newMaster,{...next,ciphertext:next.ciphertext.slice(4)}));
+    await assert.rejects(unlockNotes(newMaster,{...next,version:1}));
+    await assert.rejects(unlockNotes(newMaster,{...next,version:3}));
+    const duplicate = await sealNotes(initial,[list[0],list[0]]);
+    await assert.rejects(unlockNotes(oldMaster,duplicate));
+  `);
+});
+
+test('encrypted account backups restore, reject damaged files and merge without losing conflicting edits', async () => {
+  await runBundledTypeScript('account-transfers', `
+    import assert from 'node:assert/strict';
+    import {newAccount, unlockNotes, sealNotes} from '../../../src/core/privacy/accountNotes.ts';
+    import {encodeBackup, decodeBackup, prepareRestore} from '../../../src/core/privacy/accountBackup.ts';
+    const pass = crypto.randomUUID(), other = crypto.randomUUID();
+    const record = {...newAccount({id:'tile-backup',title:'Sample site'}),account:'qa@invalid.example',password:crypto.randomUUID(),note:'私密备注'};
+    const backup = await sealNotes(await unlockNotes(pass),[record]);
+    const text = encodeBackup({...backup, entries:[record], password:pass});
+    for (const value of [record.tileId, record.account, record.title, record.password, record.note, pass]) {
+      assert.equal(text.includes(value),false);
+    }
+    const source = decodeBackup(text);
+    assert.deepEqual(source,backup);
+    assert.throws(()=>decodeBackup(JSON.stringify({version:6,workspaces:[]})));
+    assert.throws(()=>decodeBackup(text.slice(1)));
+    assert.throws(()=>decodeBackup(encodeBackup({...source,salt:''})));
+    await assert.rejects(prepareRestore({...source,ciphertext:source.ciphertext.slice(4)},pass));
+    await assert.rejects(prepareRestore(source,other));
+    assert.deepEqual(await prepareRestore(source,pass),{next:source,count:1});
+    const changed = {...record,password:crypto.randomUUID()};
+    const local = await sealNotes(await unlockNotes(other),[changed]);
+    await assert.rejects(prepareRestore(source,pass,local,'','replace'));
+    const merged = await prepareRestore(source,pass,local,other);
+    assert.equal(merged.count,1);
+    const result = await unlockNotes(other,merged.next);
+    assert.deepEqual(result.entries.map(e=>e.password),[changed.password,record.password]);
+    assert.notEqual(result.entries[0].id,result.entries[1].id);
+    assert.deepEqual(await prepareRestore(source,pass,merged.next,other),{next:merged.next,count:0});
+    assert.deepEqual(await prepareRestore(source,pass,local,other,'replace'),{next:source,count:1});
+  `);
+});
+
+test('WebDAV account sync requires destination-specific opt-in and protects concurrent updates', async () => {
+  await runBundledTypeScript('account-dav', `
+    import assert from 'node:assert/strict';
+    import {getAccountLink, setAccountSync, syncAccounts, syncDecision} from '../../../src/core/privacy/accountSync.ts';
+    import {newAccount, unlockNotes, sealNotes} from '../../../src/core/privacy/accountNotes.ts';
+    import {accountFile, encodeBackup} from '../../../src/core/privacy/accountBackup.ts';
+    import {uploadToWebDavDetailed} from '../../../src/shared/utils/webdav.ts';
+    assert.equal(syncDecision(),'empty');
+    assert.equal(syncDecision('a'),'upload');
+    assert.equal(syncDecision(undefined,'b'),'download');
+    assert.equal(syncDecision('a','b'),'conflict');
+    assert.equal(syncDecision('a','b','b'),'upload');
+    assert.equal(syncDecision('a','b','a'),'download');
+    assert.equal(syncDecision('a','b','c'),'conflict');
+    assert.equal(syncDecision('a',undefined,'a'),'conflict');
+    assert.equal(syncDecision('a','a','b'),'same');
+    const realStorage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+    const realDB = globalThis.indexedDB, realFetch = globalThis.fetch;
+    const items = new Map();
+    const profile = {provider:'webdav',url:'https://dav.example.invalid/',folder:'voidtab',filename:'backup.json',username:'qa',password:crypto.randomUUID(),enabled:true,autoSync:true};
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+      getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v),removeItem:k=>items.delete(k)
+    }});
+    const session = await unlockNotes(crypto.randomUUID());
+    const record = {...newAccount({id:'tile',title:'site'}),account:'test@invalid.example',password:crypto.randomUUID()};
+    let local = await sealNotes(session,[record]);
+    let remote, race = false, etag = '"1"', offline = false;
+    const calls = [];
+    // Serve one readonly local snapshot, as a tab would see it before a conditional PUT.
+    globalThis.indexedDB = {open(){
+      const request = {result:{close(){},transaction(){
+        const tx = {objectStore(){return {get(){
+          const result={result:local};
+          queueMicrotask(()=>{result.onsuccess();tx.oncomplete()});
+          return result;
+        }}}};
+        return tx;
+      }}};
+      queueMicrotask(()=>request.onsuccess());
+      return request;
+    }};
+    globalThis.fetch = async (url, options) => {
+      calls.push({url,method:options.method,headers:options.headers});
+      if(offline) throw new Error('offline');
+      if(options.method==='MKCOL') return new Response('',{status:405});
+      if(options.method==='GET') return remote ? new Response(remote,{headers:{etag}}) : new Response('',{status:404});
+      if(race) return new Response('',{status:412});
+      remote=options.body;
+      return new Response('',{status:201});
+    };
+    try {
+      assert.equal((await uploadToWebDavDetailed(profile,{},'dir/%76oidtab-accounts.json')).ok,false);
+      await syncAccounts(profile);
+      assert.equal(calls.length,0);
+      await assert.rejects(setAccountSync({...profile,url:'http://dav.example.invalid'},true));
+      await assert.rejects(setAccountSync({...profile,filename:accountFile},true));
+      await setAccountSync(profile,true);
+      assert.equal(JSON.stringify([...items]).includes(profile.password),false);
+      for(const diff of [{username:'other'},{url:'https://changed.invalid/'},{folder:'other'}]) {
+        await syncAccounts({...profile,...diff});
+      }
+      assert.equal(calls.length,0);
+      await syncAccounts(profile);
+      assert.deepEqual(calls.map(c=>c.method),['GET','MKCOL','PUT']);
+      assert.equal(calls.at(-1).url,profile.url+'voidtab/'+accountFile);
+      assert.equal(calls.at(-1).headers.get('If-None-Match'),'*');
+      assert.equal(remote,encodeBackup(local));
+      assert.equal(remote.includes(record.password),false);
+      const original = remote, base = (await getAccountLink(profile)).base;
+      local=await sealNotes(session,[]);
+      race=true;
+      await assert.rejects(syncAccounts(profile),/已变更/);
+      assert.equal(calls.at(-1).headers.get('If-Match'),etag);
+      assert.equal(remote,original);
+      assert.equal((await getAccountLink(profile)).base,base);
+      race=false;
+      etag='W/"1"';
+      await assert.rejects(syncAccounts(profile),/ETag/);
+      assert.equal(calls.at(-1).method,'GET');
+      offline=true;
+      await assert.rejects(syncAccounts(profile));
+      offline=false;
+      assert.equal((await getAccountLink(profile)).base,base);
+      remote=encodeBackup(await sealNotes(session,[{...record,note:'other edit'}]));
+      assert.match((await syncAccounts(profile)).message,/暂停覆盖/);
+      assert.equal(calls.at(-1).method,'GET');
+      await setAccountSync(profile,false);
+      const previous = calls.length;
+      await syncAccounts(profile);
+      assert.equal(calls.length,previous);
+      assert.equal(items.size,0);
+    } finally {
+      globalThis.fetch=realFetch;
+      if(realDB) globalThis.indexedDB=realDB;
+      else delete globalThis.indexedDB;
+      if(realStorage) Object.defineProperty(globalThis,'localStorage',realStorage);
+      else delete globalThis.localStorage;
+    }
+  `);
+});
+
+test('password expiry checks the latest copy twice and leaves later or unreadable contents untouched', async () => {
+  await runBundledTypeScript('clipboard-expiry', `
+    import assert from 'node:assert/strict';
+    import {makeTicket,clearIfOwned,expiryMs} from '../../../src/core/privacy/passwordClipboard.ts';
+    const text=crypto.randomUUID(),html='voidtab-'+crypto.randomUUID(),before=Date.now();
+    const ticket=await makeTicket(text,html);
+    assert.equal(expiryMs,30000);
+    assert.ok(ticket.expires>=before+expiryMs && ticket.expires<=Date.now()+expiryMs);
+    assert.equal(JSON.stringify(ticket).includes(text),false);
+    let clears=0;
+    const attempt=(read,active=()=>true)=>clearIfOwned(ticket,read,()=>{clears++},active);
+    assert.equal(await attempt(()=>({text,html:''})),false);
+    assert.equal(await attempt(()=>({text,html:'voidtab-'+crypto.randomUUID()})),false);
+    assert.equal(await attempt(()=>({text:'new',html})),false);
+    assert.equal(await attempt(()=>{throw new Error('permission denied')}),false);
+    assert.equal(await attempt(()=>({text,html}),()=>false),false);
+    let reads=0;
+    assert.equal(await attempt(()=>++reads===1 ? {text,html} : {text:'new',html:''}),false);
+    assert.equal(clears,0);
+    assert.equal(await attempt(()=>({text,html})),true);
+    assert.equal(clears,1);
+  `);
+});
+
+test('bundled wallpaper choices survive reload and work in both photo pickers', async () => {
+  await runBundledTypeScript('wallpaper-library', `
+    import assert from 'node:assert/strict';
+    import {readFile} from 'node:fs/promises';
+    import {wallpapers,wallpaperFor,setImageWallpaper} from '../../../src/core/wallpaper/catalog.ts';
+    import {normalizeConfig} from '../../../src/core/config/normalize.ts';
+    const theme = normalizeConfig({}).theme;
+    assert.ok(wallpapers.length > 0 && wallpapers.length + 3 <= 10);
+    for(const item of wallpapers) {
+      for(const path of [item.url,item.thumbnail]) {
+        const data=await readFile('public/'+path);
+        assert.equal(data.toString('ascii',8,12),'WEBP');
+      }
+      const photo = {source:'url',url:item.url,id:item.title,createdAt:1};
+      const url = await wallpaperFor({source:'photo',photo});
+      assert.equal(url,await wallpaperFor({source:'builtin',url:item.url}));
+      setImageWallpaper(theme,url);
+      assert.equal(normalizeConfig({theme}).theme.wallpaper,url);
+      assert.equal(theme.wallpaperType,'image');
+    }
+    assert.equal(theme.blur,0);
+    theme.blur=4;
+    setImageWallpaper(theme,await wallpaperFor({source:'upload',key:'demo'}));
+    assert.equal(theme.wallpaper,'idb:demo');
+    assert.equal(theme.blur,4);
+    await assert.rejects(wallpaperFor({source:'photo',photo:{source:'url',url:'file:///bad'}}));
+  `);
+});
+
+test('leaving a tab flushes a pending gap edit once before debounce expires', async () => {
+  await runBundledTypeScript('pending-tab-edit', `
+    import assert from 'node:assert/strict';
+    import {ref,nextTick} from 'vue';
+    import {createConfigPersistence} from '../../../src/stores/config/persistence.ts';
+    import {configRepository} from '../../../src/core/config/repository.ts';
+    globalThis.window = new EventTarget();
+    globalThis.document = Object.assign(new EventTarget(),{hidden:true});
+    const config = ref({theme:{flowGrid:{rowGap:11}}});
+    const saved = [];
+    configRepository.save = async snapshot => {saved.push(snapshot.theme.flowGrid.rowGap);return snapshot;};
+    const persistence = createConfigPersistence({config,isLoaded:ref(true),applyingExternal:ref(false),localRevision:ref(0)});
+    try {
+      config.value.theme.flowGrid.rowGap = 28;
+      await nextTick();
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('pagehide'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(saved,[28]);
+    } finally {persistence.destroy();delete globalThis.window;delete globalThis.document;}
   `);
 });
 

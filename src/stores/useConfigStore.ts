@@ -82,7 +82,9 @@ export const useConfigStore = defineStore('config', () => {
         config,
         isLoaded,
         loadConfig: lifecycleActions.loadConfig,
+        replaceFromBackup: persistence.replaceFromBackup,
         saveConfig: persistence.saveConfig,
+        flushConfig: persistence.flushConfig,
 
         ...siteActions,
         ...layoutActions,

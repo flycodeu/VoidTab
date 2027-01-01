@@ -11,7 +11,6 @@ import {
   PhGithubLogo,
   PhGlobeSimple,
   PhHouseLine,
-  PhMagicWand,
   PhPlayCircle,
 } from '@phosphor-icons/vue';
 import {useConfigStore} from '../../../../stores/useConfigStore';
@@ -67,7 +66,10 @@ const previewItemStyle = (item: typeof previewItems[number]) => ({
   '--preview-item-rgb': item.rgb,
 });
 
-const isActiveTemplate = (preset: TemplatePreset) => isTemplatePresetActive(store.config, preset.id);
+const isActiveTemplate = (preset: TemplatePreset) => {
+  const {homeStyle, centerNav, showSidebar} = store.config.theme;
+  return !(homeStyle === 'modern' && centerNav && showSidebar) && isTemplatePresetActive(store.config, preset.id);
+};
 
 const activePresetName = computed(() => {
   return templatePresets.find((preset) => isActiveTemplate(preset))?.name || '自定义';
@@ -82,15 +84,7 @@ const applyPreset = async (preset: TemplatePreset) => {
 
 <template>
   <div class="template-tab animate-fade-in">
-    <header class="template-heading">
-      <div class="heading-title">
-        <PhMagicWand size="18" weight="duotone" aria-hidden="true"/>
-        <span>视图模板</span>
-      </div>
-      <div class="heading-status">
-        当前：{{ activePresetName }}
-      </div>
-    </header>
+    <div class="heading-status">当前布局 · {{ activePresetName }}</div>
 
     <div class="template-grid">
       <article
@@ -152,32 +146,15 @@ const applyPreset = async (preset: TemplatePreset) => {
         </div>
 
         <div class="template-body">
-          <div class="template-title-row">
-            <div class="template-title-copy">
-              <span class="template-audience">{{ preset.audience }}</span>
-              <h3>{{ preset.name }}</h3>
-            </div>
-            <span v-if="isActiveTemplate(preset)" class="active-label">
-              <PhCheckCircle size="14" weight="fill" aria-hidden="true"/>
-              当前
-            </span>
+          <div class="template-title-copy">
+            <h3>{{ preset.name }}</h3>
+            <span>{{ preset.summary }}</span>
           </div>
-
-          <div class="template-subline">
-            <span v-for="item in preset.highlights" :key="item">{{ item }}</span>
-          </div>
-
-          <div class="template-footer">
-            <button
-                type="button"
-                class="apply-action"
-                :class="{ 'apply-action-active': isActiveTemplate(preset) }"
-                @click="applyPreset(preset)"
-            >
-              <PhCheckCircle size="15" weight="bold" aria-hidden="true"/>
-              应用
-            </button>
-          </div>
+          <button type="button" class="apply-action" :class="{ 'apply-action-active': isActiveTemplate(preset) }"
+                  :aria-pressed="isActiveTemplate(preset)" :aria-label="'应用' + preset.name" @click="applyPreset(preset)">
+            <PhCheckCircle v-if="isActiveTemplate(preset)" size="15" weight="fill" aria-hidden="true"/>
+            {{ isActiveTemplate(preset) ? '当前' : '应用' }}
+          </button>
         </div>
       </article>
     </div>
@@ -190,32 +167,10 @@ const applyPreset = async (preset: TemplatePreset) => {
   gap: 18px;
 }
 
-.template-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.heading-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 15px;
-  font-weight: 900;
-  color: var(--text-primary);
-}
-
 .heading-status {
-  max-width: 50%;
-  padding: 4px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 800;
-  color: var(--text-secondary);
-  background: rgba(var(--overlay-rgb), 0.12);
-  border: 1px solid rgba(var(--overlay-rgb), 0.10);
+  min-width: 0;
+  font-size: 12px;
+  color: var(--settings-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -232,57 +187,19 @@ const applyPreset = async (preset: TemplatePreset) => {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  min-height: 286px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(var(--overlay-rgb), 0.30);
-  background:
-      linear-gradient(180deg, rgba(var(--overlay-rgb), 0.18), rgba(var(--overlay-rgb), 0.09)),
-      rgba(var(--overlay-rgb), 0.08);
-  box-shadow:
-      0 12px 28px rgba(15, 23, 42, 0.055),
-      0 1px 0 rgba(255, 255, 255, 0.14) inset;
-  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  min-width: 0;
+  padding: 11px;
+  border-radius: 13px;
+  border: 1px solid var(--settings-border);
 }
-
-.template-option::before {
-  content: '';
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  top: -1px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--template-accent);
-  opacity: 0.42;
-  transition: opacity 0.16s ease;
-}
-
-.template-option:hover {
-  transform: translateY(-1px);
-  border-color: rgba(var(--accent-color-rgb), 0.38);
-  background:
-      linear-gradient(180deg, rgba(var(--overlay-rgb), 0.21), rgba(var(--overlay-rgb), 0.11)),
-      rgba(var(--overlay-rgb), 0.10);
-}
-
-.template-option-active {
-  border-color: rgba(var(--accent-color-rgb), 0.46);
-  box-shadow:
-      0 0 0 1px rgba(var(--accent-color-rgb), 0.14) inset,
-      0 10px 26px rgba(var(--accent-color-rgb), 0.10);
-}
-
-.template-option-active::before {
-  opacity: 1;
-}
+.template-option:hover {border-color: var(--selection)}
+.template-option-active {border-color: var(--selection); background: var(--tint)}
 
 .template-preview {
   position: relative;
   display: grid;
   gap: 10px;
-  min-height: 138px;
-  aspect-ratio: 16 / 8.2;
+  height: 146px;
   border-radius: 10px;
   padding: 11px;
   overflow: hidden;
@@ -543,88 +460,10 @@ const applyPreset = async (preset: TemplatePreset) => {
   flex-basis: 22px;
 }
 
-.template-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.template-title-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-
-.template-title-copy {
-  min-width: 0;
-}
-
-.template-audience {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 11px;
-  line-height: 1.1;
-  font-weight: 900;
-  color: var(--accent-color);
-}
-
-.template-title-row h3 {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.25;
-  font-weight: 900;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.template-subline {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.template-subline span {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 800;
-  color: var(--text-secondary);
-  background: rgba(var(--overlay-rgb), 0.11);
-  border: 1px solid rgba(var(--overlay-rgb), 0.09);
-}
-
-.active-label {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 900;
-  color: var(--accent-color);
-  background: rgba(var(--accent-color-rgb), 0.12);
-}
-
-.template-footer {
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid rgba(var(--overlay-rgb), 0.10);
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
+.template-body {display:flex;align-items:center;justify-content:space-between;min-height:48px;gap:10px}
+.template-title-copy {min-width:0}
+.template-title-copy h3 {font-size:14px;line-height:21px;font-weight:600;color:var(--settings-text)}
+.template-title-copy span {font-size:12px;line-height:18px;color:var(--settings-text-secondary)}
 .apply-action {
   flex-shrink: 0;
   display: inline-flex;
@@ -636,8 +475,8 @@ const applyPreset = async (preset: TemplatePreset) => {
   padding: 0 12px;
   border-radius: 10px;
   font-size: 12px;
-  font-weight: 900;
-  color: var(--accent-color);
+  font-weight: 650;
+  color: var(--ink);
   border: 1px solid rgba(var(--accent-color-rgb), 0.24);
   background: rgba(var(--accent-color-rgb), 0.10);
   transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
@@ -650,7 +489,7 @@ const applyPreset = async (preset: TemplatePreset) => {
 }
 
 .apply-action-active {
-  color: #fff;
+  color: var(--accent-ink, white);
   border-color: transparent;
   background: var(--accent-color);
 }
@@ -659,45 +498,14 @@ const applyPreset = async (preset: TemplatePreset) => {
   animation: fadeIn 0.18s ease-out forwards;
 }
 
-@media (max-width: 680px) {
-  .template-heading {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .heading-status {
-    max-width: 100%;
-  }
-
-  .template-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .template-option {
-    min-height: auto;
-  }
+@container preferences (max-width: 505px) {
+  .template-grid {grid-template-columns: minmax(0,1fr)}
 }
-
-@media (min-width: 681px) and (max-width: 980px) {
-  .template-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (max-width: 420px) {
   .template-preview {
-    min-height: 126px;
-    aspect-ratio: auto;
+    height: 135px;
   }
 
-  .template-footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .apply-action {
-    width: 100%;
-  }
 }
 
 @keyframes fadeIn {

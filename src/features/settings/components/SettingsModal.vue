@@ -1,288 +1,195 @@
 <script setup lang="ts">
-import {computed, nextTick, ref} from 'vue';
-import {useConfigStore} from '../../../stores/useConfigStore.ts';
-import {
-  PhCloudArrowUp,
-  PhDatabase,
-  PhFlask,
-  PhFrameCorners,
-  PhGear,
-  PhGlobe,
-  PhImage,
-  PhInfo,
-  PhMagicWand,
-  PhShieldCheck,
-  PhSquaresFour,
-  PhX
-} from '@phosphor-icons/vue';
-
-import AuthorTab from './tabs/AuthorTab.vue';
-import AdvancedTab from './tabs/AdvancedTab.vue';
-import DataTab from './tabs/DataTab.vue';
-import EffectsTab from './tabs/EffectsTab.vue';
-import IconTab from './tabs/IconTab.vue';
-import LayoutTab from './tabs/LayoutTab.vue';
-import PrivacyTab from './tabs/PrivacyTab.vue';
-import SearchTab from './tabs/SearchTab.vue';
-import SyncTab from './tabs/SyncTab.vue';
-import TemplateTab from './tabs/TemplateTab.vue';
-import ThemeTab from './tabs/ThemeTab.vue';
-import {useFocusTrap} from '../../../shared/composables/useFocusTrap';
+import {computed, defineAsyncComponent, nextTick, ref, watch} from 'vue';
+import {PhArrowCounterClockwise, PhGear, PhInfo, PhMagnifyingGlass, PhPalette, PhShieldCheck, PhSlidersHorizontal,
+  PhX, PhImage, PhSquaresFour, PhLayout, PhSparkle, PhStack, PhCloud, PhDatabase} from '@phosphor-icons/vue';
 import {useEscapeClose} from '../../../shared/composables/useEscapeClose';
+import {useFocusTrap} from '../../../shared/composables/useFocusTrap';
+import {useAppearanceHistory} from './useAppearanceHistory';
+import AppearanceTab from './tabs/AppearanceTab.vue';
+import GridPreview from './GridPreview.vue';
+import {useConfigStore} from '../../../stores/useConfigStore';
+import {useUiStore} from '../../../stores/ui/useUiStore';
 
-const props = defineProps<{ show: boolean }>();
-const emit = defineEmits(['close', 'openPrivacyVault']);
+const props = defineProps<{show: boolean; initialTab?: string}>();
+const emit = defineEmits<{close: []; openPrivacyVault: []}>();
+
+const pages = {
+  appearance: {label: '常用', component: AppearanceTab},
+  theme: {label: '壁纸与主题', component: defineAsyncComponent(() => import('./tabs/ThemeTab.vue'))},
+  icon: {label: '图标', component: defineAsyncComponent(() => import('./tabs/IconTab.vue'))},
+  layout: {label: '布局', component: defineAsyncComponent(() => import('./tabs/LayoutTab.vue'))},
+  effects: {label: '特效与声音', component: defineAsyncComponent(() => import('./tabs/EffectsTab.vue'))},
+  template: {label: '布局模板', component: defineAsyncComponent(() => import('./tabs/TemplateTab.vue'))},
+  search: {label: '搜索引擎', component: defineAsyncComponent(() => import('./tabs/SearchTab.vue'))},
+  privacy: {label: '隐私', component: defineAsyncComponent(() => import('./tabs/PrivacyTab.vue'))},
+  data: {label: '导入与备份', component: defineAsyncComponent(() => import('./tabs/DataTab.vue'))},
+  sync: {label: '云端同步', component: defineAsyncComponent(() => import('./tabs/SyncTab.vue'))},
+  advanced: {label: '高级', component: defineAsyncComponent(() => import('./tabs/AdvancedTab.vue'))},
+  author: {label: '关于 VoidTab', component: defineAsyncComponent(() => import('./tabs/AuthorTab.vue'))},
+};
+
+type Page = keyof typeof pages;
+const icons = {appearance:PhPalette,theme:PhImage,icon:PhSquaresFour,layout:PhLayout,effects:PhSparkle,
+  template:PhStack,search:PhMagnifyingGlass,privacy:PhShieldCheck,data:PhDatabase,sync:PhCloud,
+  advanced:PhSlidersHorizontal,author:PhInfo};
+const categories = Object.keys(pages) as Page[];
+const page = ref<Page>('appearance');
+const isAppearance = computed(() => ['appearance','theme','icon','layout','effects','template'].includes(page.value));
+const {canRevert, revert, clearLocalWallpaper} = useAppearanceHistory(isAppearance);
+
+const dialog = ref<HTMLElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
 const store = useConfigStore();
-const dialogRef = ref<HTMLElement | null>(null);
-const isDialogActive = computed(() => props.show);
-useFocusTrap(dialogRef, isDialogActive);
-useEscapeClose(isDialogActive, () => emit('close'));
-
-const settingsTitle = '\u8bbe\u7f6e';
-const closeTitle = '\u5173\u95ed (Esc)';
-
-const menuItems = [
-  {id: 'template', label: '\u6a21\u677f', icon: PhMagicWand},
-  {id: 'icon', label: '\u56fe\u6807', icon: PhSquaresFour},
-  {id: 'layout', label: '\u5e03\u5c40', icon: PhFrameCorners},
-  {id: 'theme', label: '\u4e3b\u9898', icon: PhImage},
-  {id: 'effects', label: '\u7279\u6548', icon: PhMagicWand},
-  {id: 'search', label: '\u641c\u7d22', icon: PhGlobe},
-  {id: 'privacy', label: '\u9690\u79c1', icon: PhShieldCheck},
-  {id: 'data', label: '\u6570\u636e', icon: PhDatabase},
-  {id: 'sync', label: '\u4e91\u7aef\u540c\u6b65', icon: PhCloudArrowUp},
-  {id: 'advanced', label: '\u9ad8\u7ea7', icon: PhFlask},
-  {id: 'author', label: '\u4f5c\u8005\u4ecb\u7ecd', icon: PhInfo}
-] as const;
-
-type TabType = typeof menuItems[number]['id'];
-const settingsTab = ref<TabType>('template');
-
-const tabMap: Record<TabType, any> = {
-  template: TemplateTab,
-  icon: IconTab,
-  layout: LayoutTab,
-  theme: ThemeTab,
-  effects: EffectsTab,
-  search: SearchTab,
-  privacy: PrivacyTab,
-  data: DataTab,
-  sync: SyncTab,
-  advanced: AdvancedTab,
-  author: AuthorTab
-};
-
-function openPrivacyVault() {
-  emit('openPrivacyVault');
+const ui = useUiStore();
+let scrollBeforePreview = 0;
+function previewGrid() {
+  scrollBeforePreview = panel.value?.scrollTop ?? 0;
+  ui.gridPreview = {...store.config.theme.flowGrid};
+  void nextTick(() => dialog.value?.querySelector<HTMLInputElement>('input[type=range]')?.focus());
 }
+function exitPreview() {
+  ui.gridPreview = null;
+  void nextTick(() => {
+    if (panel.value) panel.value.scrollTop = scrollBeforePreview;
+    dialog.value?.querySelector<HTMLElement>('[data-grid-preview]')?.focus({preventScroll:true});
+  });
+}
+function scrollPreview(event: WheelEvent) {
+  if (!ui.gridPreview || event.ctrlKey || event.metaKey || event.target !== event.currentTarget) return;
+  const main = document.getElementById('main-content');
+  if (!main) return;
+  const scale = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? main.clientHeight : 1;
+  main.scrollTop += event.deltaY * scale;
+}
+const active = computed(() => props.show);
+useFocusTrap(dialog, active);
+useEscapeClose(active, () => ui.gridPreview ? exitPreview() : emit('close'));
 
-const activeTab = computed(() => tabMap[settingsTab.value]);
-const activeMenuLabel = computed(() => menuItems.find(i => i.id === settingsTab.value)?.label || settingsTitle);
-const activeTabListeners = computed(() => settingsTab.value === 'privacy' ? {openPrivacyVault} : {});
-const settingsTabId = (id: TabType) => `settings-tab-${id}`;
-const settingsPanelId = (id: TabType) => `settings-panel-${id}`;
+watch(() => [props.show, props.initialTab] as const, ([show, tab]) => {
+  if (show) page.value = tab && Object.prototype.hasOwnProperty.call(pages, tab) ? tab as Page : 'appearance';
+}, {immediate: true});
+watch(page, () => {
+  if (panel.value) panel.value.scrollTop = 0;
+  void nextTick(() => {
+    dialog.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  });
+}, {immediate:true});
+const pageEvents = computed(() => {
+  if (page.value === 'theme') return {clearLocalWallpaper};
+  if (page.value === 'privacy') return {openPrivacyVault: () => emit('openPrivacyVault')};
+  if (page.value === 'appearance') return {previewGrid, customizeWallpaper: () => {page.value = 'theme'}};
+  if (page.value === 'layout' || page.value === 'icon') return {previewGrid};
+  if (page.value === 'advanced') return {close: () => emit('close')};
+  return {};
+});
 
-const focusTab = async (id: TabType) => {
-  await nextTick();
-  document.getElementById(settingsTabId(id))?.focus();
-};
-
-const selectSettingsTab = (id: TabType) => {
-  settingsTab.value = id;
-};
-
-const moveSettingsTab = (from: TabType, offset: number) => {
-  const index = menuItems.findIndex(item => item.id === from);
-  const nextIndex = (index + offset + menuItems.length) % menuItems.length;
-  const nextId = menuItems[nextIndex].id;
-  selectSettingsTab(nextId);
-  void focusTab(nextId);
-};
-
-const onSettingsTabKeydown = (event: KeyboardEvent, id: TabType) => {
-  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
-    event.preventDefault();
-    moveSettingsTab(id, 1);
-    return;
-  }
-
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
-    event.preventDefault();
-    moveSettingsTab(id, -1);
-    return;
-  }
-
-  if (event.key === 'Home') {
-    event.preventDefault();
-    const firstId = menuItems[0].id;
-    selectSettingsTab(firstId);
-    void focusTab(firstId);
-    return;
-  }
-
-  if (event.key === 'End') {
-    event.preventDefault();
-    const lastId = menuItems[menuItems.length - 1].id;
-    selectSettingsTab(lastId);
-    void focusTab(lastId);
-  }
-};
+function tabKey(event: KeyboardEvent, current: Page, choices: readonly Page[], prefix: string) {
+  const index = choices.indexOf(current);
+  const next: Record<string, number> = {
+    ArrowLeft: index - 1, ArrowUp: index - 1, ArrowRight: index + 1, ArrowDown: index + 1,
+    Home: 0, End: choices.length - 1,
+  };
+  if (!(event.key in next)) return;
+  event.preventDefault();
+  const id = choices[(next[event.key] + choices.length) % choices.length];
+  page.value = id;
+  void nextTick(() => document.getElementById(prefix + id)?.focus());
+}
 </script>
 
 <template>
-  <transition name="scale">
-    <div v-if="show" class="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-8 md:p-12" data-modal="1">
-      <div
-        @click="emit('close')"
-        class="absolute inset-0 bg-black/40 dark:bg-black/60 backdrop-blur-[4px] transition-all duration-500"
-        aria-hidden="true"
-      ></div>
-
-      <div
-        ref="dialogRef"
-        class="relative w-full max-w-5xl h-[85vh] md:h-[82vh] flex flex-col md:flex-row overflow-hidden rounded-[2rem] shadow-2xl transition-all animate-scale-in border backdrop-blur-2xl backdrop-saturate-150"
-        :class="[
-          store.config.theme.mode === 'dark' ? 'shadow-[0_0_50px_-10px_rgba(0,0,0,0.6)]' : 'shadow-2xl'
-        ]"
-        style="
-          background-color: var(--settings-surface);
-          border-color: var(--settings-border);
-          color: var(--settings-text);
-        "
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-dialog-title"
-        tabindex="-1"
-      >
-        <div
-          class="w-full md:w-64 flex flex-row md:flex-col p-2 md:p-6 overflow-x-auto md:overflow-y-auto gap-2 no-scrollbar shrink-0 z-10 border-b md:border-b-0 md:border-r"
-          style="
-            background-color: var(--settings-panel);
-            border-color: var(--settings-border);
-          "
-        >
-          <div class="hidden md:flex items-center gap-3 mb-8 px-2 mt-2 select-none">
-            <div
-              class="w-9 h-9 rounded-xl bg-gradient-to-br from-[var(--accent-color)] to-blue-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 ring-1 ring-white/20"
-              aria-hidden="true"
-            >
-              <PhGear weight="fill" size="20"/>
-            </div>
-            <span class="font-bold text-xl tracking-tight">{{ settingsTitle }}</span>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="设置分类"
-            class="flex flex-row md:flex-col gap-2"
-          >
-          <button
-            v-for="item in menuItems"
-            :key="item.id"
-            @click="selectSettingsTab(item.id)"
-            @keydown="onSettingsTabKeydown($event, item.id)"
-            class="group relative flex-shrink-0 flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-bold transition-all duration-200 whitespace-nowrap outline-none"
-            :class="[
-              settingsTab === item.id
-                ? 'text-white shadow-lg shadow-[var(--accent-color)]/25 scale-[1.02]'
-                : 'text-[var(--settings-text)] hover:bg-black/5 dark:hover:bg-white/10 opacity-70 hover:opacity-100'
-            ]"
-            :style="settingsTab === item.id ? { backgroundColor: 'var(--accent-color)' } : {}"
-            role="tab"
-            :id="settingsTabId(item.id)"
-            :aria-selected="settingsTab === item.id"
-            :aria-controls="settingsPanelId(item.id)"
-            :tabindex="settingsTab === item.id ? 0 : -1"
-          >
-            <component
-              :is="item.icon"
-              size="18"
-              :weight="settingsTab === item.id ? 'fill' : 'bold'"
-              class="transition-transform duration-300 group-hover:scale-110"
-              aria-hidden="true"
-            />
-            <span>{{ item.label }}</span>
-            <div
-              v-if="settingsTab === item.id"
-              class="absolute inset-0 rounded-xl ring-1 ring-white/20 inset-shadow"
-            ></div>
-          </button>
-          </div>
-        </div>
-
-        <div class="flex-1 flex flex-col h-full overflow-hidden relative">
-          <div
-            class="flex justify-between items-center px-6 py-5 md:py-6 shrink-0 z-20 border-b backdrop-blur-sm"
-            style="
-              border-color: var(--settings-border);
-              background-color: rgba(255,255,255,0.05);
-            "
-          >
-            <h2 id="settings-dialog-title" class="text-lg font-bold flex items-center gap-2">
-              {{ settingsTitle }}：{{ activeMenuLabel }}
-            </h2>
-
-            <button
-              @click="emit('close')"
-              class="p-2 rounded-full transition-all duration-200 opacity-60 hover:opacity-100 hover:rotate-90 active:scale-90"
-              style="color: var(--settings-text);"
-              :class="'hover:bg-black/5 dark:hover:bg-white/10'"
-              :title="closeTitle"
-              aria-label="关闭设置"
-            >
-              <PhX size="22" weight="bold" aria-hidden="true"/>
+  <div v-if="show" class="preferences" :class="{previewing: ui.gridPreview}" data-modal="1"
+       @click.self="!ui.gridPreview && emit('close')" @wheel.stop="scrollPreview">
+    <section ref="dialog" role="dialog" aria-modal="true" :aria-label="ui.gridPreview ? '调整图标布局' : '设置'" tabindex="-1"
+             :class="{sheet: !ui.gridPreview}">
+        <GridPreview v-if="ui.gridPreview" @close="exitPreview"/>
+        <template v-else>
+        <aside>
+          <div class="title"><PhGear size="21" weight="duotone"/>设置</div>
+          <div role="tablist" aria-label="设置分类" class="categories">
+            <button v-for="id in categories" :id="'settings-tab-'+id" :key="id" role="tab"
+                    :aria-selected="page===id" aria-controls="settings-content" :tabindex="page===id ? 0 : -1"
+                    @click="page=id" @keydown="tabKey($event,id,categories,'settings-tab-')">
+              <component :is="icons[id]" size="18" :weight="page===id ? 'duotone' : 'regular'" aria-hidden="true"/>
+              <span>{{pages[id].label}}</span>
             </button>
           </div>
-
-          <div
-            class="flex-1 overflow-y-auto p-6 md:px-10 md:py-8 space-y-8 custom-scroll scroll-smooth"
-            role="tabpanel"
-            :id="settingsPanelId(settingsTab)"
-            :aria-labelledby="settingsTabId(settingsTab)"
-          >
-            <component :is="activeTab" v-on="activeTabListeners"/>
+        </aside>
+        <div class="pane">
+          <div class="toolbar">
+            <h2>{{pages[page].label}}</h2>
+            <div class="controls">
+              <button v-if="isAppearance && canRevert" class="action" @click="revert" title="撤销本次外观修改" aria-label="撤销本次外观修改">
+                <PhArrowCounterClockwise size="17"/><span class="optional">撤销</span>
+              </button>
+              <button class="action close" @click="emit('close')" aria-label="关闭设置" title="关闭 (Esc)">
+                <PhX size="19"/>
+              </button>
+            </div>
+          </div>
+          <div id="settings-content" class="content" ref="panel" role="tabpanel" :aria-labelledby="'settings-tab-'+page">
+            <component :is="pages[page].component" v-on="pageEvents"/>
           </div>
         </div>
-      </div>
-    </div>
-  </transition>
+        </template>
+    </section>
+  </div>
 </template>
 
+<style src="./preferences.css"></style>
 <style scoped>
-.scale-enter-active, .scale-leave-active {
-  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+.preferences {
+  --field: color-mix(in srgb, var(--settings-text) 5.5%, var(--settings-panel));
+  --raised: var(--settings-panel);
+  --selection: color-mix(in srgb, var(--accent-color) 77%, var(--settings-text));
+  --tint: color-mix(in srgb, var(--accent-color) 10%, var(--settings-panel));
+  --danger: #b33143;
+  --ink: color-mix(in srgb, var(--accent-color) 38%, var(--settings-text));
+  --gutter: clamp(18px, 2vw, 28px);
+  position:fixed;inset:0;z-index:100;display:flex;justify-content:flex-end;
+  background:rgb(8 17 31 / .085);color:var(--settings-text);text-shadow:none;
+  font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
 }
-
-.scale-enter-from, .scale-leave-to {
-  opacity: 0;
-  transform: scale(0.92) translateY(10px);
-  filter: blur(10px);
+.dark .preferences {--raised:#34353c;--danger:#ff9096}
+.preferences.previewing {background:transparent}
+.sheet {
+  width:min(828px,100%);height:100%;height:100dvh;display:flex;overflow:hidden;outline:none;
+  background:var(--settings-panel);box-shadow:-8px 0 46px #08172722;
+  border-left:1px solid var(--settings-border);animation:slide-in .22s cubic-bezier(.22,.68,.25,1);
 }
-
-.animate-scale-in {
-  animation: scaleIn 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+@keyframes slide-in{from{transform:translateX(38px);opacity:0}}
+@media(prefers-reduced-motion:reduce){.sheet{animation:none}}
+aside{flex:0 0 166px;min-height:0;min-width:0;display:flex;flex-direction:column;padding:0 10px 14px;
+  border-right:1px solid var(--settings-border-soft);background:color-mix(in srgb,var(--settings-text) 3.5%,var(--settings-panel))}
+.title,.categories button,.toolbar,.action,.controls{display:flex;align-items:center;gap:9px}
+.title,.toolbar{height:68px;flex:none;font-weight:650;font-size:18px;border-bottom:1px solid var(--settings-border-soft)}
+.title{padding-left:22px;margin:0 -10px 14px}
+.categories{display:flex;flex-direction:column;gap:4px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.categories button,.action{white-space:nowrap;border-radius:10px;flex:none;color:var(--settings-text-secondary)}
+.categories button{height:42px;padding:0 12px;font-size:13px;gap:11px}
+.categories button svg{flex:none}
+.categories button span{line-height:20px}
+@media(max-height:660px) and (min-width:581px) {
+  .categories{gap:2px}
+  .categories button{height:38px}
+  .title{margin-bottom:8px}
 }
-
-.custom-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-
-.custom-scroll::-webkit-scrollbar-track {
-  background: transparent;
-  margin: 4px;
-}
-
-.custom-scroll::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.15);
-  border-radius: 10px;
-  transition: background 0.2s;
-}
-
-.custom-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.3);
-}
-
-.inset-shadow {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+.categories button:hover,.action:hover{background:var(--settings-input-bg);color:var(--settings-text)}
+.categories button[aria-selected=true]{background:var(--tint);color:var(--ink);font-weight:650}
+.pane{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column}
+.toolbar{padding:0 var(--gutter);justify-content:space-between;border-bottom:1px solid var(--settings-border-soft)}
+.action{justify-content:center;font-size:13px;font-weight:500;padding:9px}
+.action.close{background:var(--field);border-radius:50%}
+.content{container:preferences / inline-size;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-gutter:stable;padding:24px var(--gutter) calc(36px + env(safe-area-inset-bottom));scroll-padding-block:24px}
+@media(max-width:580px){
+  .sheet{flex-direction:column;padding-top:62px;position:relative;border:none}
+  aside{flex:none;padding:9px 12px;border-right:none}
+  .categories{flex-direction:row;scrollbar-width:none}
+  .categories button{height:38px;padding:0 11px;gap:7px}
+  .title,.optional{display:none}
+  .toolbar{position:absolute;inset:0 0 auto;height:62px}
+  .pane{min-height:0}
+  .content{padding-top:20px}
 }
 </style>

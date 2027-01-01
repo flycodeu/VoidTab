@@ -4,7 +4,9 @@ import {useNow, useDateFormat, usePreferredDark} from '@vueuse/core';
 import {useConfigStore} from '../../../../stores/useConfigStore.ts';
 
 const store = useConfigStore();
-const now = useNow();
+const emit=defineEmits<{toggleFocus:[]}>();
+const now = useNow({interval:1000});
+const openCalendar = () => window.dispatchEvent(new CustomEvent('voidtab:open-tools',{detail:{id:'calendar'}}));
 
 const timeStr = useDateFormat(now, 'HH:mm');
 const dateStr = useDateFormat(now, 'MM月DD日 dddd');
@@ -57,8 +59,12 @@ const dateStyle = computed(() => ({
 </script>
 
 <template>
+  <div v-if="store.config.theme.homeStyle==='modern'" class="desktop-time">
+    <button type="button" class="time" :aria-label="store.config.focusMode?'退出专注模式':'进入专注模式'" title="点击切换专注模式" @click.stop="emit('toggleFocus')">{{timeStr}}</button>
+    <button type="button" class="date" title="查看日历" @click.stop="openCalendar">{{dateStr.replace(' ','　')}}</button>
+  </div>
   <div
-      v-if="store.config.theme.showTime"
+      v-else-if="store.config.theme.showTime"
       class="clock-wrap text-center select-none mb-3 z-30 transition-all"
       :style="wrapStyle"
   >
@@ -74,6 +80,13 @@ const dateStyle = computed(() => ({
 </template>
 
 <style scoped>
+.desktop-time{color:var(--home-ink);display:flex;flex-direction:column;align-items:center}
+.time{font-family:"Segoe UI Variable Display","Segoe UI Light","Segoe UI",sans-serif;font-variant-numeric:tabular-nums;font-weight:320;font-size:clamp(58px, min(8.45svh, 11vw), 80px);letter-spacing:-.026em;line-height:1.08;text-shadow:0 3px 24px #05142120;transition:transform .2s}
+.time:hover{transform:translateY(-2px)}
+.date{font-size:14px;line-height:20px;letter-spacing:1px;margin-top:7px;padding:0 7px;opacity:.93}
+.date:hover{text-decoration:underline;text-underline-offset:5px}
+@media(max-width:620px){.time{font-size:72px}.date{font-size:14px}}
+@media(max-height:640px){.time{font-size:60px}.date{margin-top:3px}}
 /* 进一步控制大小：Edge 风格更克制 */
 .clock-time {
   font-size: clamp(36px, 4.2vw, 58px);

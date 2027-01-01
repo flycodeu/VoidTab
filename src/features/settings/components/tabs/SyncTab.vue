@@ -3,7 +3,7 @@ import {computed, ref} from 'vue';
 import {useConfigStore} from '../../../../stores/useConfigStore.ts';
 import type {WebDavProfile} from '../../../../core/sync';
 import {
-  PhCloudArrowUp,
+  PhCloudArrowUp, PhCloud, PhFolderSimple, PhGlobe, PhLock, PhUser, PhFile,
   PhCloudArrowDown,
   PhWarning,
   PhSpinner,
@@ -13,6 +13,7 @@ import {
   PhTrash,
 } from '@phosphor-icons/vue';
 
+import AccountTransfer from '../AccountTransfer.vue';
 import ConfirmDialog from '../../../../shared/ui/dialogs/ConfirmDialog.vue';
 import SyncConflictDialog from '../SyncConflictDialog.vue';
 import {useToast} from '../../../../shared/composables/useToast';
@@ -23,6 +24,16 @@ const toast = useToast();
 /** provider 收窄 */
 const isWebdav = computed(() => store.config.sync?.provider === 'webdav');
 const webdavProfile = computed(() => (isWebdav.value ? (store.config.sync as WebDavProfile) : null));
+
+function configureWebdav() {
+  if (isWebdav.value) return;
+  store.config.sync = {
+    ...store.config.sync,
+    provider: 'webdav', enabled: false, autoSync: false, url: '', username: '', password: '',
+    folder: 'voidtab', filename: 'voidtab-backup.json',
+  };
+  void store.saveConfig();
+}
 
 /** 基础字段 v-model 代理 */
 const syncEnabled = computed({
@@ -204,7 +215,7 @@ const lastSyncTimeStr = computed(() => {
 
 const handleTestConnection = async () => {
   if (!isWebdav.value || !webdavProfile.value) {
-    testResult.value = {success: false, msg: '当前未启用 WebDAV（provider=none）'};
+    testResult.value = {success: false, msg: '请先配置 WebDAV'};
     return;
   }
 
@@ -314,72 +325,33 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 </script>
 
 <template>
-  <div class="space-y-4 animate-fade-in">
-    <!-- =========================
-     * 1) 基础同步开关（更紧凑）
-     * ========================= -->
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <div class="panel-title">同步设置</div>
-          <div class="panel-sub">开启后可使用 WebDAV 备份与恢复</div>
-        </div>
-
-        <!-- 右侧状态 -->
-        <div class="meta">
-          <span class="meta-label">上次同步</span>
-          <span class="meta-value">{{ lastSyncTimeStr }}</span>
-        </div>
+  <div class="pref-page">
+    <section class="pref-block">
+      <div class="pref-line">
+        <h3 class="pref-heading section-heading"><PhCloud weight="duotone"/>WebDAV 同步</h3>
+        <span class="pref-note">上次同步 {{ lastSyncTimeStr }}</span>
       </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
-        <div class="setting-row">
-          <div class="setting-text">
-            <div class="setting-title">启用同步</div>
-            <div class="setting-desc">关闭后不自动同步</div>
-          </div>
-          <input type="checkbox" v-model="syncEnabled" class="toggle"/>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-text">
-            <div class="setting-title">自动同步</div>
-            <div class="setting-desc">后台定时上传/下载</div>
-          </div>
-          <input type="checkbox" v-model="syncAuto" class="toggle"/>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-text">
-            <div class="setting-title">同步间隔</div>
-            <div class="setting-desc">单位：分钟</div>
-          </div>
-
-          <select
-              v-model.number="intervalMinutesProxy"
-              class="select"
-          >
-            <option :value="5">5</option>
-            <option :value="10">10</option>
-            <option :value="15">15</option>
-            <option :value="30">30</option>
-            <option :value="60">60</option>
+      <div v-if="isWebdav" class="sync-controls">
+        <label class="pref-line">启用同步<input type="checkbox" v-model="syncEnabled" class="pref-switch"/></label>
+        <label class="pref-line">自动同步<input type="checkbox" v-model="syncAuto" class="pref-switch"/></label>
+        <label class="pref-line">
+          同步间隔
+          <select v-model.number="intervalMinutesProxy" class="pref-input">
+            <option v-for="minutes in [5,10,15,30,60]" :key="minutes" :value="minutes">{{ minutes }} 分钟</option>
           </select>
-        </div>
+        </label>
+        <label class="pref-line">同步自定义组件代码<input type="checkbox" v-model="syncCustomTiles" class="pref-switch"/></label>
+      </div>
+      <div v-else class="pref-actions">
+        <button type="button" class="pref-button" @click="configureWebdav">配置 WebDAV</button>
       </div>
 
-      <div class="setting-row mt-3">
-        <div class="setting-text">
-          <div class="setting-title">同步自定义组件代码</div>
-          <div class="setting-desc">含本机设计的声明式 / 沙箱组件代码；默认关闭，仅在本设备开启时才上传</div>
-        </div>
-        <input type="checkbox" v-model="syncCustomTiles" class="toggle"/>
-      </div>
+      <AccountTransfer v-if="isWebdav" sync-only/>
 
       <!-- 冲突提示 banner -->
       <div
           v-if="hasConflict"
-          class="mt-3 flex items-center gap-2 px-3 py-2.5 rounded-xl border cursor-pointer hover:opacity-90 transition-opacity"
+          class="flex items-center gap-2 px-3 py-2.5 rounded-xl border cursor-pointer hover:opacity-90 transition-opacity"
           style="background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.30);"
           @click="openConflictDialog"
       >
@@ -395,7 +367,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 
       <div
           v-if="v6SyncConfirmationPending"
-          class="mt-3 flex items-start gap-2 px-3 py-2.5 rounded-xl border"
+          class="flex items-start gap-2 px-3 py-2.5 rounded-xl border"
           style="background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.30);"
       >
         <PhWarning size="16" weight="fill" class="text-amber-400 shrink-0 mt-0.5" />
@@ -413,7 +385,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
         >确认升级</button>
       </div>
 
-      <div v-if="recoveryRecords.length" class="recovery-panel mt-3">
+      <div v-if="recoveryRecords.length" class="recovery-panel">
         <div class="recovery-head">
           <div>
             <div class="recovery-title">同步恢复记录</div>
@@ -462,85 +434,32 @@ const ignoreRecoveryRecord = async (recordId: string) => {
         <span class="truncate">{{ opResult.msg }}</span>
       </div>
 
-      <div class="safe-note mt-3">
-        <PhInfo size="16" weight="duotone"/>
-        <span>
-          同步和云端备份会剥离 {{ sensitiveSyncFields.join('、') }}；恢复云端数据时会保留本机已填写的敏感字段。
-        </span>
-      </div>
+      <p class="pref-note">云端备份会移除{{ sensitiveSyncFields.join('、') }}，恢复时保留本机的对应设置。</p>
     </section>
 
-    <!-- =========================
-     * 2) WebDAV 配置区
-     * ========================= -->
     <template v-if="isWebdav">
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <div class="panel-title">WebDAV 配置</div>
-            <div class="panel-sub">部分网盘需使用“应用专用密码”；网页版可能受 CORS 限制</div>
-          </div>
-
-          <div class="badge">
-            <PhCloudArrowUp size="14" weight="fill"/>
-            WebDAV
-          </div>
-        </div>
-
-        <!-- 文件夹/文件名：更紧凑两列 -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
-          <div class="field">
-            <label class="label">文件夹</label>
-            <input
-                v-model="webdavFolder"
-                type="text"
-                placeholder="voidtab"
-                class="input"
-            />
-          </div>
-
-          <div class="field">
-            <label class="label">文件名</label>
-            <input
-                v-model="webdavFilename"
-                type="text"
-                placeholder="voidtab-backup.json"
-                class="input"
-            />
-          </div>
-        </div>
-
-        <div class="field mt-3">
-          <label class="label">服务器地址 (URL)</label>
-          <input
-              v-model="webdavUrl"
-              type="text"
-              placeholder="https://dav.jianguoyun.com/dav/"
-              class="input"
-          />
-        </div>
-
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
-          <div class="field">
-            <label class="label">账号 (Email)</label>
-            <input
-                v-model="webdavUsername"
-                type="text"
-                placeholder="你的账号"
-                class="input"
-            />
-          </div>
-
-          <div class="field">
-            <label class="label">密码 / 应用密码</label>
-            <input
-                v-model="webdavPassword"
-                type="password"
-                placeholder="建议使用应用专用密码"
-                class="input"
-            />
-          </div>
-        </div>
+      <section class="pref-block">
+        <h3 class="pref-heading section-heading"><PhCloudArrowUp weight="duotone"/>服务器配置</h3>
+        <label class="pref-row">
+          <span class="pref-heading"><PhGlobe/>服务器地址</span>
+          <input v-model="webdavUrl" type="text" class="pref-input" placeholder="https://dav.jianguoyun.com/dav/"/>
+        </label>
+        <label class="pref-row">
+          <span class="pref-heading"><PhUser/>账号</span>
+          <input v-model="webdavUsername" type="text" class="pref-input" placeholder="用户名或邮箱"/>
+        </label>
+        <label class="pref-row">
+          <span class="pref-heading"><PhLock/>密码</span>
+          <input v-model="webdavPassword" type="password" class="pref-input" placeholder="部分服务需要应用专用密码"/>
+        </label>
+        <label class="pref-row">
+          <span class="pref-heading"><PhFolderSimple/>文件夹</span>
+          <input v-model="webdavFolder" type="text" class="pref-input" placeholder="voidtab"/>
+        </label>
+        <label class="pref-row">
+          <span class="pref-heading"><PhFile/>文件名</span>
+          <input v-model="webdavFilename" type="text" class="pref-input" placeholder="voidtab-backup.json"/>
+        </label>
 
         <div v-if="testResult" class="feedback mt-3" :class="testResult.success ? 'ok' : 'bad'">
           <component :is="testResult.success ? PhCheck : PhWarning" size="16" weight="fill"/>
@@ -548,11 +467,11 @@ const ignoreRecoveryRecord = async (recordId: string) => {
         </div>
 
         <!-- 按钮区：更紧凑、对齐 -->
-        <div class="btn-row mt-4">
+        <div class="pref-actions">
           <button
               @click="handleTestConnection"
               :disabled="isTesting"
-              class="btn btn-ghost"
+              class="pref-button"
           >
             <PhSpinner v-if="isTesting" class="animate-spin" size="16"/>
             <PhLightning v-else size="16" weight="bold"/>
@@ -562,7 +481,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
           <button
               @click="openRestoreDialog"
               :disabled="isDownloading"
-              class="btn btn-ghost"
+              class="pref-button"
           >
             <PhSpinner v-if="isDownloading" class="animate-spin" size="16"/>
             <PhCloudArrowDown v-else size="16" weight="bold"/>
@@ -572,7 +491,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
           <button
               @click="handleUpload"
               :disabled="isUploading"
-              class="btn btn-primary"
+              class="pref-button primary"
           >
             <PhSpinner v-if="isUploading" class="animate-spin" size="16"/>
             <PhCloudArrowUp v-else size="16" weight="bold"/>
@@ -581,7 +500,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
         </div>
 
         <!-- ✅ 新增：远程同步说明（默认不展示，点击才展开） -->
-        <div class="mt-4">
+        <div class="help-actions">
           <button class="link" @click="showRemoteHelp = !showRemoteHelp">
             <PhInfo size="16" weight="duotone"/>
             {{ showRemoteHelp ? '收起说明' : 'WebDAV 填写与错误说明' }}
@@ -598,36 +517,16 @@ const ignoreRecoveryRecord = async (recordId: string) => {
                 </div>
               </div>
 
-              <div class="help-title mt-3">错误原因拆分</div>
+              <div class="help-title mt-3">常见错误</div>
               <ul class="help-list">
                 <li v-for="tip in webdavErrorTips" :key="tip">{{ tip }}</li>
               </ul>
 
-              <div class="help-title mt-3">同步安全</div>
-              <div class="help-text">
-                上传和自动同步只保存布局、站点、组件、主题和非敏感配置；AI Key、WebDAV 密码和临时 Token 仅保留在本机。
-              </div>
             </div>
           </Transition>
         </div>
       </section>
     </template>
-
-    <!-- provider 不是 webdav -->
-    <div v-else class="panel">
-      <div class="flex items-start gap-3">
-        <div class="icon-warn">
-          <PhWarning size="18" weight="duotone"/>
-        </div>
-        <div class="flex-1">
-          <div class="panel-title">当前未启用 WebDAV</div>
-          <div class="panel-sub mt-1">
-            provider=none 时不包含 WebDAV 字段，因此不显示配置表单。需要 WebDAV 请将 provider 设置为
-            <code class="opacity-90">webdav</code>。
-          </div>
-        </div>
-      </div>
-    </div>
 
     <!-- 恢复确认弹窗 -->
     <ConfirmDialog
@@ -653,7 +552,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
         title="启用新版同步？"
         :message="[
         '确认后，后续备份和自动同步会写入新版同步文件。',
-        '请确认所有设备都已升级；原有备份文件保持为只读恢复源，不会被覆盖。'
+        '请确认所有设备都已升级。原有备份文件保持为只读恢复源，不会被覆盖。'
       ]"
         confirmText="确认启用"
         cancelText="取消"
@@ -681,217 +580,27 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 </template>
 
 <style scoped>
-/* 更紧凑的面板风格 */
-.panel {
-  padding: 16px;
-  border-radius: 18px;
-  border: 1px solid var(--glass-border);
-  background: var(--modal-input-bg);
+.sync-controls {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 40px}
+.sync-controls label {cursor: pointer; font-size: 13px}
+.sync-controls select {max-width: 104px}
+@container preferences (max-width: 500px) {
+  .sync-controls {grid-template-columns: minmax(0,1fr)}
+  .pref-line {flex-wrap: wrap; gap: 8px}
 }
-
-.panel-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.panel-title {
-  font-weight: 800;
-  font-size: 13px;
-}
-
-.panel-sub {
-  font-size: 11px;
-  opacity: 0.6;
-  line-height: 1.35;
-}
-
-/* 右侧 meta */
-.meta {
-  text-align: right;
-  min-width: 160px;
-}
-
-.meta-label {
-  display: block;
-  font-size: 10px;
-  opacity: 0.5;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.meta-value {
-  display: block;
-  font-size: 11px;
-  opacity: 0.8;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-}
-
-/* 小 badge */
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgba(59, 130, 246, 0.10);
-  border: 1px solid rgba(59, 130, 246, 0.18);
-  color: rgba(59, 130, 246, 0.95);
-}
-
-/* 设置行（紧凑） */
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  background: rgba(255, 255, 255, 0.03);
-}
-
-:global(.dark) .setting-row {
-  border-color: rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.setting-text {
-  min-width: 0;
-}
-
-.setting-title {
-  font-weight: 800;
-  font-size: 12px;
-}
-
-.setting-desc {
-  font-size: 10px;
-  opacity: 0.55;
-}
-
-.toggle {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--accent-color);
-}
-
-/* 表单 */
-.field {
-  min-width: 0;
-}
-
-.label {
-  display: block;
-  font-size: 10px;
-  font-weight: 800;
-  opacity: 0.55;
-  margin-left: 2px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.input {
-  width: 100%;
-  background: transparent;
-  border: 1px solid rgba(0, 0, 0, 0.10);
-  border-radius: 12px;
-  padding: 10px 12px;
-  font-size: 13px;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-:global(.dark) .input {
-  border-color: rgba(255, 255, 255, 0.12);
-}
-
-.input:focus {
-  border-color: rgba(var(--accent-color-rgb), 0.45);
-  box-shadow: 0 0 0 4px rgba(var(--accent-color-rgb), 0.12);
-}
-
-.select {
-  background: transparent;
-  border: 1px solid rgba(0, 0, 0, 0.10);
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 12px;
-  outline: none;
-}
-
-:global(.dark) .select {
-  border-color: rgba(255, 255, 255, 0.12);
-}
-
-/* 按钮区：紧凑 grid */
-.btn-row {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
-}
-
-@media (min-width: 640px) {
-  .btn-row {
-    grid-template-columns: 1fr 1fr 1fr;
-  }
-}
-
-.btn {
-  height: 42px;
-  border-radius: 14px;
-  font-weight: 800;
-  font-size: 12px;
-  transition: transform .12s ease, filter .12s ease, background .12s ease, border-color .12s ease;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  user-select: none;
-}
-
-.btn:active {
-  transform: scale(0.98);
-}
-
-.btn-ghost {
-  background: transparent;
-  border: 1px solid var(--glass-border);
-}
-
-.btn-ghost:hover {
-  background: var(--sidebar-active);
-}
-
-.btn-primary {
-  background: var(--accent-color);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  color: white;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12);
-}
-
-.btn-primary:hover {
-  filter: brightness(1.05);
-}
-
-/* 反馈条：更窄更紧凑 */
 .feedback {
   margin-top: 10px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
   padding: 8px 10px;
   border-radius: 12px;
   max-width: 100%;
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
 
-:global(.dark) .feedback {
+.dark .feedback {
   border-color: rgba(255, 255, 255, 0.10);
 }
 
@@ -903,20 +612,6 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 .feedback.bad {
   color: rgb(239 68 68);
   background: rgba(239, 68, 68, 0.08);
-}
-
-.safe-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid rgba(34, 197, 94, 0.18);
-  background: rgba(34, 197, 94, 0.07);
-  color: rgb(22 163 74);
-  font-size: 11px;
-  line-height: 1.45;
-  font-weight: 700;
 }
 
 .recovery-panel {
@@ -935,13 +630,13 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 
 .recovery-title {
   font-size: 12px;
-  font-weight: 900;
+  font-weight: 600;
   color: rgb(217 119 6);
 }
 
 .recovery-sub {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   opacity: 0.68;
 }
@@ -956,8 +651,8 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   gap: 6px;
   border: 1px solid rgba(217, 119, 6, 0.24);
   color: rgb(217 119 6);
-  font-size: 11px;
-  font-weight: 900;
+  font-size: 12px;
+  font-weight: 600;
   transition: background .14s ease, transform .14s ease;
 }
 
@@ -986,7 +681,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   background: rgba(255, 255, 255, 0.42);
 }
 
-:global(.dark) .recovery-item {
+.dark .recovery-item {
   background: rgba(255, 255, 255, 0.06);
 }
 
@@ -1001,8 +696,8 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   flex: 0 0 auto;
   border-radius: 999px;
   padding: 3px 7px;
-  font-size: 10px;
-  font-weight: 900;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .recovery-kind.info {
@@ -1022,7 +717,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 
 .recovery-message {
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   opacity: 0.78;
   overflow-wrap: anywhere;
@@ -1042,8 +737,8 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   background: rgba(var(--accent-color-rgb), 0.12);
   color: var(--accent-color);
   border: 1px solid rgba(var(--accent-color-rgb), 0.22);
-  font-size: 10px;
-  font-weight: 900;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .recovery-action-btn.ghost {
@@ -1069,7 +764,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
   opacity: 0.78;
   transition: opacity .12s ease, transform .12s ease;
 }
@@ -1091,7 +786,7 @@ const ignoreRecoveryRecord = async (recordId: string) => {
 }
 
 .help-title {
-  font-weight: 900;
+  font-weight: 600;
   font-size: 12px;
   margin-bottom: 6px;
 }
@@ -1110,13 +805,13 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   background: rgba(255, 255, 255, 0.04);
 }
 
-:global(.dark) .example-item {
+.dark .example-item {
   border-color: rgba(255, 255, 255, 0.10);
 }
 
 .example-name {
-  font-size: 11px;
-  font-weight: 900;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .example-url {
@@ -1125,16 +820,16 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   border-radius: 8px;
   overflow-wrap: anywhere;
   background: rgba(0, 0, 0, 0.06);
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.86;
 }
 
-:global(.dark) .example-url {
+.dark .example-url {
   background: rgba(255, 255, 255, 0.08);
 }
 
 .example-note {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.66;
   line-height: 1.45;
 }
@@ -1150,34 +845,12 @@ const ignoreRecoveryRecord = async (recordId: string) => {
   padding-left: 16px;
   display: grid;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   opacity: 0.76;
 }
 
 /* 未启用提示 icon */
-.icon-warn {
-  padding: 8px;
-  border-radius: 12px;
-  background: rgba(245, 158, 11, 0.10);
-  color: rgb(245 158 11);
-}
-
-.animate-fade-in {
-  animation: fadeIn 0.22s ease-out forwards;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .fade-enter-active, .fade-leave-active {
   transition: opacity .18s ease;
 }

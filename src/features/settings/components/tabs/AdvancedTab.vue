@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {PhDatabase, PhFlask, PhShieldCheck, PhTrash, PhWarning, PhSquaresFour, PhBroom} from '@phosphor-icons/vue';
+import TileTransfer from '../../../context-menu/components/TileTransfer.vue';
+import {PhDatabase, PhFlask, PhShieldCheck, PhTrash, PhWarning, PhSquaresFour, PhBroom, PhRobot, PhTerminalWindow, PhPuzzlePiece, PhCaretRight} from '@phosphor-icons/vue';
 import type {SandboxRuntimeLimits, SandboxRuntimePermission} from '../../../../core/config/types.ts';
 import type {HostFeature} from '../../../../core/tiles/contracts.ts';
 import {DEFAULT_SANDBOX_LIMITS} from '../../../../core/tiles/sandboxRuntime.ts';
@@ -9,6 +10,16 @@ import {useToast} from '../../../../shared/composables/useToast';
 
 const store = useConfigStore();
 const toast = useToast();
+const emit = defineEmits<{close: []}>();
+const actions = [
+  {label: '自定义组件管理', icon: PhPuzzlePiece, event: 'voidtab:manage-widgets'},
+  {label: '打开 AI 助手', icon: PhRobot, event: 'voidtab:open-ai'},
+  {label: '打开终端', icon: PhTerminalWindow, event: 'voidtab:open-terminal'},
+] as const;
+function launch(event: typeof actions[number]['event']) {
+  emit('close');
+  window.dispatchEvent(new CustomEvent(event));
+}
 
 const pruneOrphanGrants = () => {
   const removed = store.pruneOrphanSandboxGrants();
@@ -119,10 +130,6 @@ const showDesignerMenu = computed({
   get: () => store.config.theme?.showDesignerMenu === true,
   set: (value: boolean) => { store.config.theme.showDesignerMenu = value; },
 });
-const showImportTileMenu = computed({
-  get: () => store.config.theme?.showImportTileMenu === true,
-  set: (value: boolean) => { store.config.theme.showImportTileMenu = value; },
-});
 const showDevToolsMenu = computed({
   get: () => store.config.theme?.showDevToolsMenu === true,
   set: (value: boolean) => { store.config.theme.showDevToolsMenu = value; },
@@ -131,406 +138,236 @@ const tileSpanOptions = [3, 4, 5, 6];
 </script>
 
 <template>
-  <div class="space-y-6 animate-fade-in">
-    <section class="advanced-section space-y-4">
-      <div class="section-title">
-        <PhSquaresFour size="20" weight="duotone"/>
-        桌面与右键菜单
-      </div>
-
-      <div class="compact-setting-row">
-        <div class="min-w-0">
-          <div class="font-extrabold text-[13px]">组件最大尺寸</div>
-          <span class="setting-meta">右键尺寸上限：{{ maxTileSpan }}×{{ maxTileSpan }}</span>
-        </div>
-        <select v-model.number="maxTileSpan" class="span-select shrink-0" aria-label="组件最大尺寸">
-          <option v-for="n in tileSpanOptions" :key="n" :value="n">{{ n }}×{{ n }}</option>
-        </select>
-      </div>
-
-      <div class="switch-grid">
-        <label class="toggle-card">
-          <span>
-            <strong>实例外观</strong>
-            <small>右键预设</small>
-          </span>
-          <input v-model="showTileAppearanceMenu" type="checkbox" class="w-5 h-5 shrink-0 accent-[var(--accent-color)]"/>
-        </label>
-
-        <label class="toggle-card">
-          <span>
-            <strong>布局尺寸</strong>
-            <small>右键调宽高</small>
-          </span>
-          <input v-model="showTileSizeMenu" type="checkbox" class="w-5 h-5 shrink-0 accent-[var(--accent-color)]"/>
-        </label>
-      </div>
-
-      <div class="section-subtitle">进阶 / 开发者入口（按需开启）</div>
-
-      <div class="switch-grid">
-        <label class="toggle-card">
-          <span>
-            <strong>设计组件</strong>
-            <small>Sandbox 编辑器</small>
-          </span>
-          <input v-model="showDesignerMenu" type="checkbox" class="w-5 h-5 shrink-0 accent-[var(--accent-color)]"/>
-        </label>
-
-        <label class="toggle-card">
-          <span>
-            <strong>导入实例</strong>
-            <small>.voidtile-instance</small>
-          </span>
-          <input v-model="showImportTileMenu" type="checkbox" class="w-5 h-5 shrink-0 accent-[var(--accent-color)]"/>
-        </label>
-
-        <label class="toggle-card">
-          <span>
-            <strong>开发者工具</strong>
-            <small>F12 入口</small>
-          </span>
-          <input v-model="showDevToolsMenu" type="checkbox" class="w-5 h-5 shrink-0 accent-[var(--accent-color)]"/>
-        </label>
-      </div>
-    </section>
-
-    <section class="advanced-section space-y-4">
-      <div class="flex items-start justify-between gap-4">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2 font-extrabold text-sm">
-            <PhFlask size="20" weight="duotone"/>
-            Sandbox JS 本地实验
-          </div>
-          <p class="text-[11px] opacity-60 leading-relaxed mt-1">
-            开启后，本机导入的沙箱 JS 组件会在隔离环境中运行；该开关不会随云端同步。
-          </p>
-        </div>
-        <input
-            v-model="sandboxEnabled"
-            type="checkbox"
-            class="w-5 h-5 shrink-0 accent-[var(--accent-color)]"
-            aria-label="启用 Sandbox JS 本地实验"
-        />
-      </div>
-
-      <div class="rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 flex items-start gap-2 text-[11px] leading-relaxed">
-        <PhWarning size="17" weight="fill" class="shrink-0 text-amber-500 mt-0.5"/>
-        <p class="opacity-75">
-          Sandbox 组件不能访问主页面 DOM、扩展 API、隐私空间、AI Key 或 WebDAV 凭证。它仍然是高级实验能力，只建议运行自己信任的本地包。
-        </p>
-      </div>
-    </section>
-
-    <section class="advanced-section space-y-4">
-      <div class="section-title">
-        <PhDatabase size="20" weight="duotone"/>
-        资源限额
-      </div>
-      <div class="limit-grid">
-        <label>
-          <span>最大活动实例</span>
-          <input
-              type="number"
-              min="1"
-              max="24"
-              :value="sandboxLimits.maxActiveInstances"
-              @change="updateLimitFromEvent('maxActiveInstances', $event)"
-          />
-        </label>
-        <label>
-          <span>每分钟请求数</span>
-          <input
-              type="number"
-              min="5"
-              max="240"
-              :value="sandboxLimits.maxRequestsPerMinute"
-              @change="updateLimitFromEvent('maxRequestsPerMinute', $event)"
-          />
-        </label>
-        <label>
-          <span>实例存储 bytes</span>
-          <input
-              type="number"
-              min="4096"
-              max="1048576"
-              step="1024"
-              :value="sandboxLimits.maxStorageBytes"
-              @change="updateLimitFromEvent('maxStorageBytes', $event)"
-          />
-        </label>
-        <label>
-          <span>网络响应 bytes</span>
-          <input
-              type="number"
-              min="16384"
-              max="1048576"
-              step="1024"
-              :value="sandboxLimits.maxNetworkBytesPerRequest"
-              @change="updateLimitFromEvent('maxNetworkBytesPerRequest', $event)"
-          />
-        </label>
-        <label>
-          <span>熔断崩溃次数</span>
-          <input
-              type="number"
-              min="1"
-              max="20"
-              :value="sandboxLimits.maxCrashCount"
-              @change="updateLimitFromEvent('maxCrashCount', $event)"
-          />
-        </label>
-        <label>
-          <span>熔断时长分钟</span>
-          <input
-              type="number"
-              min="1"
-              max="1440"
-              :value="Math.round(sandboxLimits.fuseDurationMs / 60000)"
-              @change="updateLimitFromEvent('fuseDurationMs', $event, 60000)"
-          />
-        </label>
-      </div>
-    </section>
-
-    <section class="advanced-section space-y-4">
-      <div class="section-title">
-        <PhShieldCheck size="20" weight="duotone"/>
-        组件能力授权
-      </div>
-      <div v-if="tileGrantEntries.length" class="record-list">
-        <article v-for="record in tileGrantEntries" :key="record.key" class="record-row">
-          <div class="min-w-0">
-            <strong>{{ record.tileType || record.packageId }}</strong>
-            <span>{{ record.featureText || '无能力' }}</span>
-            <small>{{ formatTime(record.updatedAt || record.grantedAt) }}</small>
-          </div>
-          <button type="button" class="danger-btn" title="撤销授权" @click="store.revokeTileCapabilities(record.tileId)">
-            <PhTrash size="15" weight="bold"/>
-          </button>
-        </article>
-      </div>
-      <p v-else class="empty-copy">暂无已授权的声明式或内置组件实例。</p>
-
-      <div v-if="tileRevokedEntries.length" class="revoked-box">
-        <div class="text-[11px] font-extrabold opacity-70">最近撤销</div>
-        <div v-for="record in tileRevokedEntries" :key="record.key" class="revoked-row">
-          <span>{{ record.tileType || record.packageId }}</span>
-          <small>{{ record.featureText }}</small>
-        </div>
-      </div>
-    </section>
-
-    <section class="advanced-section space-y-4">
-      <div class="section-title sandbox-grant-head">
-        <span class="flex items-center gap-2"><PhShieldCheck size="20" weight="duotone"/>Sandbox 实例授权</span>
-        <button type="button" class="prune-btn" title="清理已删除组件残留的授权与本地资源" @click="pruneOrphanGrants">
-          <PhBroom size="14" weight="bold"/>清理失效授权
+  <div class="pref-page">
+    <section class="pref-block">
+      <div class="shortcuts">
+        <button v-for="action in actions" :key="action.event" class="pref-button" @click="launch(action.event)">
+          <component :is="action.icon" weight="duotone" aria-hidden="true"/>
+          {{ action.label }}<PhCaretRight class="ml-auto" aria-hidden="true"/>
         </button>
       </div>
-      <p class="section-hint">删除组件实例或卸载自定义组件时会自动清理其授权、熔断记录与本地存储；此按钮可手动清扫历史残留。</p>
-      <div v-if="grantEntries.length" class="record-list">
-        <article v-for="record in grantEntries" :key="record.key" class="record-row">
-          <div class="min-w-0">
-            <strong>{{ record.tileType || record.packageId }}</strong>
-            <span>{{ record.permissionText || '无能力' }}</span>
-            <small>{{ formatTime(record.updatedAt || record.grantedAt) }}</small>
-          </div>
-          <button type="button" class="danger-btn" title="撤销授权" @click="store.revokeSandboxPermissions(record.tileId)">
-            <PhTrash size="15" weight="bold"/>
-          </button>
-        </article>
-      </div>
-      <p v-else class="empty-copy">暂无已授权的 Sandbox 实例。</p>
-
-      <div v-if="revokedEntries.length" class="revoked-box">
-        <div class="text-[11px] font-extrabold opacity-70">最近撤销</div>
-        <div v-for="record in revokedEntries" :key="record.key" class="revoked-row">
-          <span>{{ record.tileType || record.packageId }}</span>
-          <small>{{ record.permissionText }}</small>
-        </div>
+    </section>
+    <section class="pref-block">
+      <TileTransfer/>
+    </section>
+    <section class="pref-block">
+      <h3 class="pref-heading section-heading"><PhSquaresFour weight="duotone"/>桌面与右键菜单</h3>
+      <label class="pref-line">
+        组件最大尺寸
+        <select v-model.number="maxTileSpan" class="pref-input span-select" aria-label="组件最大尺寸">
+          <option v-for="n in tileSpanOptions" :key="n" :value="n">{{ n }}×{{ n }}</option>
+        </select>
+      </label>
+      <div class="switch-grid">
+        <label class="pref-line">网站与卡片外观<input v-model="showTileAppearanceMenu" type="checkbox" class="pref-switch"/></label>
+        <label class="pref-line">卡片尺寸<input v-model="showTileSizeMenu" type="checkbox" class="pref-switch"/></label>
+        <label v-if="store.config.theme.homeStyle === 'classic'" class="pref-line">
+          设计组件<input v-model="showDesignerMenu" type="checkbox" class="pref-switch"/>
+        </label>
+        <label class="pref-line">开发者工具<input v-model="showDevToolsMenu" type="checkbox" class="pref-switch"/></label>
       </div>
     </section>
+    <section class="pref-block">
+      <details class="sandbox-details">
+        <summary class="pref-heading section-heading"><PhShieldCheck weight="duotone"/>沙箱设置与授权记录<PhCaretRight class="caret"/></summary>
+        <div class="pref-page mt-4">
+          <section class="pref-block">
+            <label class="pref-line">
+              <span class="pref-heading"><PhFlask weight="duotone"/>Sandbox JS 本地实验</span>
+              <input v-model="sandboxEnabled" type="checkbox" class="pref-switch" aria-label="启用 Sandbox JS 本地实验"/>
+            </label>
+            <p class="pref-note">仅在此设备运行导入的沙箱脚本。请只使用可信来源的组件包。</p>
+          </section>
+          <section class="pref-block">
+            <h3 class="pref-heading section-heading"><PhDatabase weight="duotone"/>资源限额</h3>
+            <div class="limit-grid">
+              <label>
+                <span>最大活动实例</span>
+                <input
+                    type="number"
+                    min="1"
+                    max="24"
+                    :value="sandboxLimits.maxActiveInstances"
+                    @change="updateLimitFromEvent('maxActiveInstances', $event)"
+                />
+              </label>
+              <label>
+                <span>每分钟请求数</span>
+                <input
+                    type="number"
+                    min="5"
+                    max="240"
+                    :value="sandboxLimits.maxRequestsPerMinute"
+                    @change="updateLimitFromEvent('maxRequestsPerMinute', $event)"
+                />
+              </label>
+              <label>
+                <span>实例存储（字节）</span>
+                <input
+                    type="number"
+                    min="4096"
+                    max="1048576"
+                    step="1024"
+                    :value="sandboxLimits.maxStorageBytes"
+                    @change="updateLimitFromEvent('maxStorageBytes', $event)"
+                />
+              </label>
+              <label>
+                <span>网络响应（字节）</span>
+                <input
+                    type="number"
+                    min="16384"
+                    max="1048576"
+                    step="1024"
+                    :value="sandboxLimits.maxNetworkBytesPerRequest"
+                    @change="updateLimitFromEvent('maxNetworkBytesPerRequest', $event)"
+                />
+              </label>
+              <label>
+                <span>熔断崩溃次数</span>
+                <input
+                    type="number"
+                    min="1"
+                    max="20"
+                    :value="sandboxLimits.maxCrashCount"
+                    @change="updateLimitFromEvent('maxCrashCount', $event)"
+                />
+              </label>
+              <label>
+                <span>熔断时长（分钟）</span>
+                <input
+                    type="number"
+                    min="1"
+                    max="1440"
+                    :value="Math.round(sandboxLimits.fuseDurationMs / 60000)"
+                    @change="updateLimitFromEvent('fuseDurationMs', $event, 60000)"
+                />
+              </label>
+            </div>
+          </section>
 
-    <section class="advanced-section space-y-4">
-      <div class="section-title">
-        <PhWarning size="20" weight="duotone"/>
-        崩溃熔断
-      </div>
-      <div v-if="crashEntries.length" class="record-list">
-        <article v-for="record in crashEntries" :key="record.key" class="record-row">
-          <div class="min-w-0">
-            <strong>{{ record.packageId || record.tileId }}</strong>
-            <span>{{ record.reason || 'Sandbox 运行错误' }}</span>
-            <small>次数 {{ record.count }} · 最近 {{ formatTime(record.lastAt) }} · 熔断至 {{ formatTime(record.fusedUntil) }}</small>
-          </div>
-          <button type="button" class="clear-btn" @click="store.clearSandboxCrash(record.tileId)">
-            清除
-          </button>
-        </article>
-      </div>
-      <p v-else class="empty-copy">暂无 Sandbox 崩溃记录。</p>
+          <section class="pref-block">
+            <div class="section-title">
+              <PhShieldCheck size="20" weight="duotone"/>
+              组件能力授权
+            </div>
+            <div v-if="tileGrantEntries.length" class="record-list">
+              <article v-for="record in tileGrantEntries" :key="record.key" class="record-row">
+                <div class="min-w-0">
+                  <strong>{{ record.tileType || record.packageId }}</strong>
+                  <span>{{ record.featureText || '无能力' }}</span>
+                  <small>{{ formatTime(record.updatedAt || record.grantedAt) }}</small>
+                </div>
+                <button type="button" class="danger-btn" title="撤销授权" @click="store.revokeTileCapabilities(record.tileId)">
+                  <PhTrash size="15" weight="bold"/>
+                </button>
+              </article>
+            </div>
+            <p v-else class="empty-copy">暂无已授权的声明式或内置组件实例。</p>
+
+            <div v-if="tileRevokedEntries.length" class="revoked-box">
+              <div class="text-[11px] font-extrabold opacity-70">最近撤销</div>
+              <div v-for="record in tileRevokedEntries" :key="record.key" class="revoked-row">
+                <span>{{ record.tileType || record.packageId }}</span>
+                <small>{{ record.featureText }}</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="pref-block">
+            <div class="section-title sandbox-grant-head">
+              <span class="flex items-center gap-2"><PhShieldCheck size="20" weight="duotone"/>Sandbox 实例授权</span>
+              <button type="button" class="prune-btn" title="清理已删除组件残留的授权与本地资源" @click="pruneOrphanGrants">
+                <PhBroom size="14" weight="bold"/>清理失效授权
+              </button>
+            </div>
+            <div v-if="grantEntries.length" class="record-list">
+              <article v-for="record in grantEntries" :key="record.key" class="record-row">
+                <div class="min-w-0">
+                  <strong>{{ record.tileType || record.packageId }}</strong>
+                  <span>{{ record.permissionText || '无能力' }}</span>
+                  <small>{{ formatTime(record.updatedAt || record.grantedAt) }}</small>
+                </div>
+                <button type="button" class="danger-btn" title="撤销授权" @click="store.revokeSandboxPermissions(record.tileId)">
+                  <PhTrash size="15" weight="bold"/>
+                </button>
+              </article>
+            </div>
+            <p v-else class="empty-copy">暂无已授权的 Sandbox 实例。</p>
+
+            <div v-if="revokedEntries.length" class="revoked-box">
+              <div class="text-[11px] font-extrabold opacity-70">最近撤销</div>
+              <div v-for="record in revokedEntries" :key="record.key" class="revoked-row">
+                <span>{{ record.tileType || record.packageId }}</span>
+                <small>{{ record.permissionText }}</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="pref-block">
+            <div class="section-title">
+              <PhWarning size="20" weight="duotone"/>
+              崩溃熔断
+            </div>
+            <div v-if="crashEntries.length" class="record-list">
+              <article v-for="record in crashEntries" :key="record.key" class="record-row">
+                <div class="min-w-0">
+                  <strong>{{ record.packageId || record.tileId }}</strong>
+                  <span>{{ record.reason || 'Sandbox 运行错误' }}</span>
+                  <small>次数 {{ record.count }} · 最近 {{ formatTime(record.lastAt) }} · 熔断至 {{ formatTime(record.fusedUntil) }}</small>
+                </div>
+                <button type="button" class="clear-btn" @click="store.clearSandboxCrash(record.tileId)">
+                  清除
+                </button>
+              </article>
+            </div>
+            <p v-else class="empty-copy">暂无 Sandbox 崩溃记录。</p>
+          </section>
+        </div>
+      </details>
     </section>
   </div>
 </template>
 
 <style scoped>
-.animate-fade-in {
-  animation: fadeIn 0.3s ease-out forwards;
+.shortcuts {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 13px}
+.shortcuts .pref-button {padding-block: 14px; color: var(--ink); background: var(--field)}
+.shortcuts button:hover {background: var(--tint)}
+summary {cursor: pointer}
+summary::-webkit-details-marker {display: none}
+.caret {margin-left: auto; transition: transform .16s}
+details[open] .caret {transform: rotate(90deg)}
+.span-select {max-width: 100px}
+.switch-grid {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 15px 50px}
+.pref-block :deep(.transfer) {gap: 13px}
+.sandbox-details .pref-page {margin-top: 24px}
+.pref-line {cursor: pointer; font-size: 13px}
+.section-title {display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px}
+.sandbox-grant-head {justify-content: space-between; flex-wrap: wrap}
+.prune-btn {display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ink)}
+@container preferences (max-width: 540px) {
+  .shortcuts {grid-template-columns: minmax(0,1fr)}
 }
-
-.advanced-section {
-  padding: 20px;
-  border-radius: 16px;
-  border: 1px solid var(--glass-border);
-  background: var(--modal-input-bg);
-}
-
-.section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 900;
-}
-
-.sandbox-grant-head {
-  justify-content: space-between;
-}
-
-.prune-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 10px;
-  font-size: 11px;
-  font-weight: 800;
-  color: var(--accent-color);
-  background: rgba(var(--accent-color-rgb), 0.12);
-  border: 1px solid rgba(var(--accent-color-rgb), 0.22);
-}
-
-.prune-btn:hover {
-  background: rgba(var(--accent-color-rgb), 0.18);
-}
-
-.section-hint {
-  font-size: 11px;
-  line-height: 1.5;
-  opacity: 0.6;
-}
-
-.section-subtitle {
-  margin-top: 4px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--glass-border);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  opacity: 0.55;
-}
-
-.compact-setting-row,
-.toggle-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.compact-setting-row {
-  align-items: center;
-  padding: 12px;
-  border-radius: 13px;
-  border: 1px solid var(--glass-border);
-  background: rgba(var(--overlay-rgb), 0.06);
-}
-
-.setting-meta {
-  display: block;
-  margin-top: 4px;
-  font-size: 11px;
-  line-height: 1.25;
-  opacity: 0.56;
-}
-
-.switch-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(174px, 1fr));
-  gap: 10px;
-}
-
-.toggle-card {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 56px;
-  padding: 11px 12px;
-  border-radius: 13px;
-  border: 1px solid var(--glass-border);
-  background: rgba(var(--overlay-rgb), 0.06);
-  cursor: pointer;
-}
-
-.toggle-card:hover {
-  border-color: rgba(var(--accent-color-rgb), 0.28);
-  background: rgba(var(--accent-color-rgb), 0.08);
-}
-
-.toggle-card span {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.toggle-card strong {
-  font-size: 12px;
-  line-height: 1.15;
-  font-weight: 900;
-}
-
-.toggle-card small {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  line-height: 1.1;
-  opacity: 0.55;
-}
-
-.span-select {
-  height: 36px;
-  min-width: 96px;
-  padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid var(--glass-border);
-  background: rgba(var(--overlay-rgb), 0.08);
-  font-size: 12px;
-  font-weight: 800;
-  outline: none;
+@container preferences (max-width: 480px) {
+  .switch-grid {grid-template-columns: minmax(0,1fr)}
+  .pref-block :deep(.transfer) {gap: 14px 10px}
 }
 
 .limit-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px,100%), 1fr));
+  gap: 18px;
 }
 
 .limit-grid label {
   min-width: 0;
   display: grid;
-  gap: 6px;
+  gap: 9px;
 }
 
 .limit-grid span {
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 600;
   opacity: 0.68;
 }
 
@@ -539,10 +376,10 @@ const tileSpanOptions = [3, 4, 5, 6];
   height: 36px;
   padding: 0 10px;
   border-radius: 10px;
-  border: 1px solid var(--glass-border);
-  background: rgba(var(--overlay-rgb), 0.08);
+  border: 0;
+  background: var(--settings-input-bg);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
   outline: none;
 }
 
@@ -575,7 +412,7 @@ const tileSpanOptions = [3, 4, 5, 6];
 
 .record-row strong {
   font-size: 12px;
-  font-weight: 900;
+  font-weight: 650;
 }
 
 .record-row span {
@@ -599,7 +436,7 @@ const tileSpanOptions = [3, 4, 5, 6];
   justify-content: center;
   border-radius: 10px;
   font-size: 11px;
-  font-weight: 900;
+  font-weight: 650;
 }
 
 .danger-btn {

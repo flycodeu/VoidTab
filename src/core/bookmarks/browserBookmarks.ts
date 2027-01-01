@@ -11,15 +11,11 @@
 // build has no bookmarks API and every entry point degrades to "unsupported".
 import {browserAPI} from '../../shared/utils/browser.ts';
 
-export interface BrowserBookmarkItem {
-    title: string;
-    url: string;
-}
+import {createBookmarkUrlKey} from '../../shared/utils/bookmarkImportDedup';
+import {partitionBookmarks, readBookmarkTree, type BookmarkGroup, type BookmarkItem, type BookmarkNode} from './tree';
 
-export interface BrowserBookmarkGroup {
-    title: string;
-    items: BrowserBookmarkItem[];
-}
+export type BrowserBookmarkItem = BookmarkItem;
+export type BrowserBookmarkGroup = BookmarkGroup;
 
 interface BookmarkTreeNode {
     id: string;
@@ -107,57 +103,33 @@ const createNode = (details: {parentId?: string; title?: string; url?: string}):
 
 const cleanTitle = (value: unknown) => String(value || '').trim().slice(0, 120);
 
-/**
- * Flatten the bookmark tree into one group per folder that directly contains
- * bookmarks. Folder title becomes the group title (root containers like the
- * bookmarks bar keep their localized name).
- */
+function toBookmarks(children: BookmarkTreeNode[] = []): BookmarkNode[] {
+    const result: BookmarkNode[] = [];
+    for (const node of children) {
+        const title = cleanTitle(node.title);
+        if (node.url) {
+            if (/^(https?|ftp):/i.test(node.url)) result.push({title: title || node.url, url: node.url});
+        } else if (node.children) {
+            result.push({title, children: toBookmarks(node.children)});
+        }
+    }
+    return result;
+}
+
 export async function readBrowserBookmarkGroups(): Promise<BrowserBookmarkGroup[]> {
     const tree = await getTree();
     const groups: BrowserBookmarkGroup[] = [];
-
-    const walk = (node: BookmarkTreeNode, fallbackTitle: string) => {
-        const children = node.children || [];
-        const items: BrowserBookmarkItem[] = [];
-        for (const child of children) {
-            if (child.url) {
-                const url = String(child.url);
-                if (/^(https?|ftp):/i.test(url)) {
-                    items.push({title: cleanTitle(child.title) || url, url});
-                }
-            }
-        }
-        if (items.length) {
-            groups.push({title: cleanTitle(node.title) || fallbackTitle, items});
-        }
-        for (const child of children) {
-            if (!child.url) walk(child, cleanTitle(child.title) || '书签');
-        }
-    };
-
-    // Root node(s) have no title; their children are the top containers.
     for (const root of tree) {
         for (const container of root.children || []) {
-            if (!container.url) walk(container, cleanTitle(container.title) || '书签栏');
+            if (container.url) continue;
+            const nodes = toBookmarks(container.children);
+            groups.push(...readBookmarkTree(nodes, cleanTitle(container.title) || '书签栏', true));
         }
     }
     return groups;
 }
 
 const norm = (value: string) => value.trim().toLowerCase();
-
-const urlKey = (url: unknown) => {
-    const raw = typeof url === 'string' ? url.trim() : '';
-    if (!raw) return '';
-    try {
-        const parsed = new URL(raw);
-        parsed.hash = '';
-        parsed.hostname = parsed.hostname.toLowerCase();
-        return parsed.toString().replace(/\/$/, '');
-    } catch {
-        return raw.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
-    }
-};
 
 export interface BrowserBookmarkWriteResult {
     addedBookmarks: number;
@@ -171,7 +143,7 @@ export interface BrowserBookmarkWriteResult {
  * present (by normalized URL) are skipped. Nothing is deleted or overwritten.
  */
 export async function writeGroupsToBrowser(
-    groups: {title: string; items: BrowserBookmarkItem[]}[],
+    groups: BrowserBookmarkGroup[],
     parentTitle = 'VoidTab',
 ): Promise<BrowserBookmarkWriteResult> {
     const result: BrowserBookmarkWriteResult = {addedBookmarks: 0, createdFolders: 0, skipped: 0};
@@ -180,41 +152,44 @@ export async function writeGroupsToBrowser(
     const bar = tree[0]?.children?.find((node) => node.id === '1') || tree[0]?.children?.[0];
     const barId = bar?.id || '1';
 
-    const barChildren = await getChildren(barId);
-    let parent = barChildren.find((node) => !node.url && norm(cleanTitle(node.title)) === norm(parentTitle));
-    if (!parent) {
-        parent = await createNode({parentId: barId, title: parentTitle});
+    async function ensureFolder(parentId: string, siblings: BookmarkTreeNode[], title: string) {
+        const existing = siblings.find(node => !node.url && norm(cleanTitle(node.title)) === norm(title));
+        if (existing) return existing;
+        const created = await createNode({parentId, title});
+        siblings.push(created);
         result.createdFolders += 1;
+        return created;
     }
 
-    const parentChildren = await getChildren(parent.id);
-
-    for (const group of groups) {
-        const title = cleanTitle(group.title) || '未命名分组';
-        const validItems = group.items.filter((item) => urlKey(item.url));
-        if (!validItems.length) continue;
-
-        let folder = parentChildren.find((node) => !node.url && norm(cleanTitle(node.title)) === norm(title));
-        if (!folder) {
-            folder = await createNode({parentId: parent.id, title});
-            parentChildren.push(folder);
-            result.createdFolders += 1;
-        }
-
-        const existing = await getChildren(folder.id);
-        const have = new Set(existing.filter((node) => node.url).map((node) => urlKey(node.url)));
-
-        for (const item of validItems) {
-            const key = urlKey(item.url);
+    async function writeLinks(parentId: string, siblings: BookmarkTreeNode[], items: BookmarkItem[]) {
+        const have = new Set(siblings.filter(node => node.url).map(node => createBookmarkUrlKey(node.url)));
+        for (const item of items) {
+            const key = createBookmarkUrlKey(item.url);
             if (have.has(key)) {
                 result.skipped += 1;
                 continue;
             }
             have.add(key);
-            await createNode({parentId: folder.id, title: cleanTitle(item.title) || item.url, url: item.url});
+            await createNode({parentId, title: cleanTitle(item.title) || item.url, url: item.url});
             result.addedBookmarks += 1;
         }
     }
 
+    const parent = await ensureFolder(barId, await getChildren(barId), parentTitle);
+    const parentChildren = await getChildren(parent.id);
+    for (const group of groups) {
+        const validItems = group.items.filter(item => createBookmarkUrlKey(item.url));
+        if (!validItems.length) continue;
+        const title = cleanTitle(group.title) || '未命名分组';
+        const workspace = await ensureFolder(parent.id, parentChildren, title);
+        const children = await getChildren(workspace.id);
+        const {direct, nested} = partitionBookmarks(validItems, group.folders);
+        await writeLinks(workspace.id, children, direct);
+
+        for (const {folder, items} of nested) {
+            const child = await ensureFolder(workspace.id, children, cleanTitle(folder.title) || '未命名文件夹');
+            if (items.length) await writeLinks(child.id, await getChildren(child.id), items);
+        }
+    }
     return result;
 }

@@ -150,32 +150,41 @@ export function parseSearchShortcut(input: string, engines: SearchEngine[]): Sea
 export function isLikelyUrl(input: string) {
     const text = input.trim();
     if (!text || /\s/.test(text)) return false;
-    if (/^(https?:\/\/|www\.|localhost(?::\d+)?(?:\/|$)|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$))/i.test(text)) {
-        return true;
+    const address = /^(?:https?:\/\/|(?:localhost|\[[\da-f:]+\]|\d{1,3}(?:\.\d{1,3}){3}|[\p{L}\d-]+(?:\.[\p{L}\d-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+))(?::\d+)?(?:[/?#]|$))/iu;
+    return address.test(text) && isWebAddress(normalizeDirectUrl(text));
+}
+
+export function isWebAddress(value: string) {
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' || url.protocol === 'http:';
+    } catch {
+        return false;
     }
-    return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/.*)?$/i.test(text);
 }
 
 export function resolveQuickSiteUrl(input: string) {
-    return QUICK_SITE_ALIASES[input.trim().toLowerCase()] || '';
+    const key = input.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(QUICK_SITE_ALIASES, key) ? QUICK_SITE_ALIASES[key] : '';
 }
 
 export function normalizeDirectUrl(input: string) {
     const text = input.trim();
     if (!text) return '';
-    const quick = QUICK_SITE_ALIASES[text.toLowerCase()];
+    const quick = resolveQuickSiteUrl(text);
     if (quick) return quick;
     if (/^https?:\/\//i.test(text)) return text;
-    if (/^localhost(?::\d+)?(?:\/|$)/i.test(text)) return `http://${text}`;
+    if (/^localhost(?::\d+)?(?:[/?#]|$)/i.test(text)) return `http://${text}`;
     return `https://${text.replace(/^www\./i, 'www.')}`;
 }
 
-export function findLocalResults(layout: ConfigV6['layout'] | Workspace[], query: string, limit = 6): LocalSearchResult[] {
+export function findLocalResults(layout: ConfigV6['layout'] | Workspace[], query: string, limit = 6, activeGroupId?: string): LocalSearchResult[] {
     const keyword = query.trim().toLowerCase();
     if (!keyword) return [];
 
     const results: LocalSearchResult[] = [];
     for (const group of layout || []) {
+        const folders = new Map(group.folders?.map(folder => [folder.id, folder.title]));
         for (const tile of group.tiles) {
             if (!isSiteTile(tile)) continue;
 
@@ -183,7 +192,9 @@ export function findLocalResults(layout: ConfigV6['layout'] | Workspace[], query
             const url = getTileUrl(tile).toLowerCase();
             const remark = (tile.remark || '').toLowerCase();
             const tags = Array.isArray(tile.tags) ? tile.tags.join(' ').toLowerCase() : '';
-            const haystack = `${title} ${url} ${remark} ${tags}`;
+            const folder = tile.folderId && folders.get(tile.folderId);
+            const groupName = folder ? `${group.title} / ${folder}` : group.title;
+            const haystack = `${title} ${url} ${remark} ${tags} ${groupName.toLowerCase()}`;
             if (!haystack.includes(keyword)) continue;
 
             let score = 1;
@@ -192,7 +203,8 @@ export function findLocalResults(layout: ConfigV6['layout'] | Workspace[], query
             if (url.includes(keyword)) score += 2;
             if (tags.includes(keyword)) score += 2;
 
-            results.push({...tile, groupName: group.title, score});
+            if (group.id === activeGroupId) score += 0.5;
+            results.push({...tile, groupName, score});
         }
     }
 

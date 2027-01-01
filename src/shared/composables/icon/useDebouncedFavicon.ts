@@ -60,11 +60,12 @@ export function useDebouncedFavicon(
         currentIsObjectUrl.value = objectUrl;
     };
 
-    const loadFromRuntimeCache = async (url: string, token: number): Promise<boolean> => {
+    const loadFromRuntimeCache = async (url: string, token: number, forceRefresh: boolean): Promise<boolean> => {
         const runtime = unwrapRuntime(options?.runtime);
         if (!runtime) return false;
 
         const result = await resolveAndCacheSiteIcon(url, runtime, {
+            forceRefresh,
             fastFirst: true,
             fastTimeoutMs: Math.min(900, Number(options?.timeoutMs ?? 1200)),
             timeoutMs: options?.timeoutMs,
@@ -91,16 +92,18 @@ export function useDebouncedFavicon(
         setFaviconUrl(getInstantAutoIconUrl(url, '', ''), false);
     };
 
-    const run = async (url: string, token: number) => {
+    const run = async (url: string, token: number, forceRefresh = false) => {
         isFetching.value = true;
         setFaviconUrl('', false);
 
         try {
-            void warmBrowserIconCache(url, {fastFirst: true, limit: 3});
-            const handledByRuntime = await loadFromRuntimeCache(url, token);
+            const handledByRuntime = await loadFromRuntimeCache(url, token, forceRefresh);
             if (!handledByRuntime) {
+                void warmBrowserIconCache(url, {fastFirst: true, limit: 3}).catch(() => {});
                 await loadFromSafeInstantCandidate(url, token);
             }
+        } catch {
+            if (token === runToken) setFaviconUrl('');
         } finally {
             if (token === runToken) {
                 isFetching.value = false;
@@ -108,7 +111,7 @@ export function useDebouncedFavicon(
         }
     };
 
-    const refresh = (immediate = false) => {
+    const refresh = (immediate = false, forceRefresh = false) => {
         clearTimer();
         const url = urlRef.value;
         const token = ++runToken;
@@ -122,13 +125,13 @@ export function useDebouncedFavicon(
         }
 
         if (immediate) {
-            void run(url, token);
+            return run(url, token, forceRefresh);
         } else {
             timer = setTimeout(() => void run(url, token), delay);
         }
     };
 
-    watch(urlRef, () => refresh(false)); // 去掉 immediate: true，由组件控制初始化
+    watch(urlRef, () => refresh(false));
 
     onUnmounted(() => {
         runToken += 1;

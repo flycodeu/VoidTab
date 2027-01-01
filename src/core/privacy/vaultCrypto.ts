@@ -91,7 +91,12 @@ const deriveKey = async (password: string, kdf: PrivacyVaultKdf): Promise<Crypto
     );
 };
 
-const encryptString = async (plainText: string, key: CryptoKey) => {
+// The device-only notes have an independent salt and key, even if passwords match.
+export const newNotesSalt = () => bytesToBase64(randomBytes(SALT_LENGTH));
+export const deriveNotesKey = (password: string, salt: string) =>
+    deriveKey(password, {name: 'PBKDF2-SHA256', salt, iterations: PBKDF2_ITERATIONS});
+
+export const encryptString = async (plainText: string, key: CryptoKey) => {
     const iv = randomBytes(IV_LENGTH);
     const encrypted = await globalThis.crypto.subtle.encrypt(
         {name: AES_GCM, iv: iv as BufferSource},
@@ -105,7 +110,7 @@ const encryptString = async (plainText: string, key: CryptoKey) => {
     return bytesToBase64(combined);
 };
 
-const decryptString = async (cipherText: string, key: CryptoKey) => {
+export const decryptString = async (cipherText: string, key: CryptoKey) => {
     try {
         const combined = base64ToBytes(cipherText);
         const iv = combined.slice(0, IV_LENGTH);

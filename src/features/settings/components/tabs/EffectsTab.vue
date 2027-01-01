@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed, type Component} from 'vue';
+import type {ThemeConfig} from '../../../../core/config/types';
 import {useConfigStore} from '../../../../stores/useConfigStore.ts';
 import {
   PhTextT, PhLightning, PhFrameCorners,
@@ -38,10 +39,10 @@ function selectAmbient(id: string) {
   if (!ambient.value.enabled) ambient.value.enabled = true;
 }
 
-type FontOption = { label: string; value: any };
+type FontOption = { label: string; value: ThemeConfig['techFontFamily'] };
 
 const fontOptions: FontOption[] = [
-  {label: '默认（Inter）', value: 'default'},
+  {label: '系统默认', value: 'default'},
   {label: 'JetBrains Mono', value: 'JetBrains Mono'},
   {label: 'Fira Code', value: 'Fira Code'},
   {label: 'Orbitron', value: 'Orbitron'},
@@ -53,8 +54,9 @@ const fontOptions: FontOption[] = [
 
 // 字体是否启用：不选=default
 const techEnabled = computed({
-  get: () => store.config.theme.techFontFamily !== 'default',
+  get: () => store.config.theme.techFont && store.config.theme.techFontFamily !== 'default',
   set: (v: boolean) => {
+    store.config.theme.techFont = v;
     if (!v) store.config.theme.techFontFamily = 'default';
     else if (store.config.theme.techFontFamily === 'default') store.config.theme.techFontFamily = 'JetBrains Mono';
   }
@@ -71,162 +73,58 @@ const breathSeconds = computed({
 </script>
 
 <template>
-  <div class="space-y-6 animate-fade-in">
-    <div class="p-5 rounded-2xl border border-[var(--glass-border)] bg-[var(--modal-input-bg)] space-y-6">
-
-      <!-- 科技字体 -->
-      <div class="space-y-3">
-        <div class="flex justify-between items-center">
-          <label class="font-bold text-sm flex items-center gap-3">
-            <PhTextT size="20" weight="duotone"/>
-            科技感字体
-          </label>
-          <input
-              type="checkbox"
-              v-model="techEnabled"
-              class="w-5 h-5 accent-[var(--accent-color)]"
-          />
-        </div>
-
-        <select
-            v-model="store.config.theme.techFontFamily"
-            class="w-full h-10 rounded-xl px-3 text-sm font-bold outline-none border"
-            :disabled="!techEnabled"
-            style="background: var(--modal-input-bg); color: var(--modal-text); border-color: var(--modal-border);"
-        >
-          <option v-for="f in fontOptions" :key="f.value" :value="f.value">
-            {{ f.label }}
-          </option>
-        </select>
+  <div class="pref-page">
+    <section class="pref-block">
+      <label class="pref-line">
+        <span class="pref-heading"><PhTextT weight="duotone"/>自定义字体</span>
+        <input type="checkbox" class="pref-switch" v-model="techEnabled"/>
+      </label>
+      <select v-model="store.config.theme.techFontFamily"
+              @change="store.config.theme.techFont = store.config.theme.techFontFamily !== 'default'"
+              class="pref-input" aria-label="字体">
+        <option v-for="font in fontOptions" :key="font.value" :value="font.value" :style="{fontFamily: font.value}">{{ font.label }}</option>
+      </select>
+    </section>
+    <section class="pref-block">
+      <label class="pref-line">
+        <span class="pref-heading"><PhLightning weight="duotone"/>侧栏呼吸灯</span>
+        <input type="checkbox" class="pref-switch" v-model="store.config.theme.breathingLight"/>
+      </label>
+      <label v-if="store.config.theme.breathingLight" class="pref-row">
+        <span class="pref-heading"><PhWaveSine/>呼吸周期</span>
+        <span class="pref-scale"><input type="range" min="1" max="10" step=".5" v-model.number="breathSeconds"/><output>{{ breathSeconds.toFixed(1) }} 秒</output></span>
+      </label>
+      <label class="pref-line">
+        <span class="pref-heading"><PhFrameCorners weight="duotone"/>霓虹边框</span>
+        <input type="checkbox" class="pref-switch" v-model="store.config.theme.neonGlow"/>
+      </label>
+    </section>
+    <section class="pref-block">
+      <label class="pref-line">
+        <span class="pref-heading"><PhMusicNotes weight="duotone"/>氛围音</span>
+        <input type="checkbox" class="pref-switch" v-model="ambient.enabled"/>
+      </label>
+      <div class="sounds" role="group" aria-label="氛围音">
+        <button v-for="sound in AMBIENT_SOUNDS" :key="sound.id" class="pref-button" @click="selectAmbient(sound.id)"
+                :aria-pressed="ambient.currentId === sound.id && ambient.enabled">
+          <component :is="ambientIconMap[sound.icon] || PhMusicNotes" weight="duotone"/>
+          {{ sound.label }}
+        </button>
       </div>
-
-      <hr class="border-[var(--glass-border)] opacity-50"/>
-
-      <!-- 呼吸灯 -->
-      <div class="space-y-3">
-        <div class="flex justify-between items-center">
-          <label class="font-bold text-sm flex items-center gap-3">
-            <PhLightning size="20" weight="duotone"/>
-            侧边栏呼吸灯
-          </label>
-          <input
-              type="checkbox"
-              v-model="store.config.theme.breathingLight"
-              class="w-5 h-5 accent-[var(--accent-color)]"
-          />
-        </div>
-
-        <div class="flex items-center justify-between gap-4">
-          <div class="text-xs opacity-70">频率（秒）</div>
-          <div class="text-xs font-bold opacity-80 w-14 text-right">{{ breathSeconds.toFixed(1) }}s</div>
-        </div>
-
-        <input
-            type="range"
-            min="1"
-            max="10"
-            step="0.5"
-            v-model.number="breathSeconds"
-            class="w-full accent-[var(--accent-color)]"
-            :disabled="!store.config.theme.breathingLight"
-        />
-
-        <p class="text-xs opacity-60">
-          通过 CSS 变量 <code>--sidebar-breath-duration</code> 控制动画时长。
-        </p>
+      <label class="pref-row">
+        <span class="pref-heading"><PhSpeakerHigh weight="duotone"/>音量</span>
+        <span class="pref-scale"><input type="range" min="0" max="100" v-model.number="ambientVolumePct" :disabled="!ambient.enabled"/><output>{{ ambientVolumePct }}%</output></span>
+      </label>
+      <div v-if="ambient.enabled && ambientBlocked" class="pref-heading">
+        <PhSpeakerSlash/>浏览器已拦截自动播放，点击页面即可开始。
       </div>
-
-      <hr class="border-[var(--glass-border)] opacity-50"/>
-
-      <!-- 霓虹 -->
-      <div class="flex justify-between items-center">
-        <label class="font-bold text-sm flex items-center gap-3">
-          <PhFrameCorners size="20" weight="duotone"/>
-          霓虹边框发光
-        </label>
-        <input
-            type="checkbox"
-            v-model="store.config.theme.neonGlow"
-            class="w-5 h-5 accent-[var(--accent-color)]"
-        />
-      </div>
-
-      <hr class="border-[var(--glass-border)] opacity-50"/>
-
-      <!-- 氛围音 -->
-      <div class="space-y-3">
-        <div class="flex justify-between items-center">
-          <label class="font-bold text-sm flex items-center gap-3">
-            <PhSpeakerHigh size="20" weight="duotone"/>
-            氛围音
-          </label>
-          <input
-              type="checkbox"
-              v-model="ambient.enabled"
-              class="w-5 h-5 accent-[var(--accent-color)]"
-          />
-        </div>
-
-        <p class="text-xs opacity-60 leading-relaxed">
-          打开后在新标签页播放专注背景音，即开即用。
-        </p>
-
-        <!-- 音色选择 -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <button
-              v-for="s in AMBIENT_SOUNDS"
-              :key="s.id"
-              type="button"
-              @click="selectAmbient(s.id)"
-              class="flex flex-col items-center justify-center gap-1.5 py-3 rounded-xl border text-xs font-bold transition-all"
-              :class="ambient.currentId === s.id
-                ? 'border-[var(--accent-color)] text-[var(--accent-color)] bg-[var(--accent-color)]/10'
-                : 'border-[var(--modal-border)] opacity-70 hover:opacity-100 hover:border-[var(--accent-color)]'"
-          >
-            <component :is="ambientIconMap[s.icon] || PhMusicNotes" size="22" weight="duotone"/>
-            <span>{{ s.label }}</span>
-          </button>
-        </div>
-
-        <!-- 音量 -->
-        <div class="flex items-center justify-between gap-4 pt-1">
-          <div class="text-xs opacity-70">音量</div>
-          <div class="text-xs font-bold opacity-80 w-10 text-right">{{ ambientVolumePct }}%</div>
-        </div>
-        <input
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            v-model.number="ambientVolumePct"
-            class="w-full accent-[var(--accent-color)]"
-            :disabled="!ambient.enabled"
-        />
-
-        <div v-if="ambient.enabled && ambientBlocked"
-             class="flex items-center gap-2 text-xs text-amber-500 font-medium">
-          <PhSpeakerSlash size="16" weight="bold"/>
-          浏览器已拦截自动播放，点击页面任意位置即可开始。
-        </div>
-      </div>
-
-    </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.animate-fade-in {
-  animation: fadeIn 0.3s ease-out forwards;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
+.sounds {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px}
+.sounds button {padding: 12px 4px; background: var(--field)}
+.sounds button[aria-pressed=true] {background: var(--tint); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--selection)}
+@container preferences (max-width: 490px) {.sounds {grid-template-columns: repeat(2,minmax(0,1fr))}}
 </style>

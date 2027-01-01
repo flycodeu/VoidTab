@@ -1,9 +1,10 @@
+import {normalizeSiteFolders} from '../tiles/siteFolders.ts';
 import type {ConfigSchemaValidationResult} from './validate.ts';
 import {validateConfigForSave} from './validate.ts';
 import {normalizeConfig} from './normalize.ts';
 import type {ConfigV6} from './types.ts';
-import type {GridPlacement, RevisionStamp, TileInstance, TileLayouts, Workspace} from '../tiles/contracts.ts';
-import {MAX_TILE_SPAN, normalizeWorkspaceLayout} from '../tiles/gridMetrics.ts';
+import type {RevisionStamp, TileInstance, Workspace} from '../tiles/contracts.ts';
+import {MAX_TILE_SPAN, shortcutSize, normalizeLayouts, normalizeWorkspaceLayout} from '../tiles/gridMetrics.ts';
 import {cloneLegacyWidgetSettings} from '../tiles/legacyV5Adapter.ts';
 import {normalizeTileStyleOverride} from '../tiles/style.ts';
 import {isTileType, toBuiltinTileType} from '../tiles/tileType.ts';
@@ -29,24 +30,6 @@ const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const clampInt = (value: unknown, min: number, max: number, fallback: number) =>
     isFiniteNumber(value) ? Math.max(min, Math.min(max, Math.round(value))) : fallback;
 
-function normalizePlacement(raw: unknown, fallback: GridPlacement): GridPlacement {
-    const value = isRecord(raw) ? raw : {};
-    return {
-        x: clampInt(value.x, 0, 10000, fallback.x),
-        y: clampInt(value.y, 0, 10000, fallback.y),
-        w: clampInt(value.w, 1, MAX_TILE_SPAN, fallback.w),
-        h: clampInt(value.h, 1, MAX_TILE_SPAN, fallback.h),
-    };
-}
-
-function normalizeLayouts(raw: unknown): TileLayouts {
-    const value = isRecord(raw) ? raw : {};
-    const desktop = normalizePlacement(value.desktop, {x: 0, y: 0, w: 1, h: 1});
-    const tablet = isRecord(value.tablet) ? normalizePlacement(value.tablet, desktop) : undefined;
-    const mobile = isRecord(value.mobile) ? normalizePlacement(value.mobile, desktop) : undefined;
-    return {desktop, ...(tablet ? {tablet} : {}), ...(mobile ? {mobile} : {})};
-}
-
 function normalizeRevision(raw: unknown): RevisionStamp {
     const value = isRecord(raw) ? raw : {};
     return {
@@ -69,6 +52,7 @@ function normalizeTile(raw: unknown, index: number): TileInstance {
     };
 
     if (value.tileType === 'site') {
+        const flowSize = shortcutSize(value.flowSize);
         const iconType = value.iconType === 'auto' || value.iconType === 'text' || value.iconType === 'icon'
             ? value.iconType
             : undefined;
@@ -76,6 +60,8 @@ function normalizeTile(raw: unknown, index: number): TileInstance {
         return {
             ...common,
             tileType: 'site',
+            ...(flowSize ? {flowSize} : {}),
+            ...(typeof value.folderId === 'string' && value.folderId ? {folderId: value.folderId} : {}),
             url: typeof value.url === 'string' ? value.url : '',
             ...(typeof value.icon === 'string' ? {icon: value.icon} : {}),
             ...(iconType ? {iconType} : {}),
@@ -100,6 +86,7 @@ function normalizeTile(raw: unknown, index: number): TileInstance {
 function normalizeWorkspace(raw: unknown, index: number): Workspace {
     const value = isRecord(raw) ? raw : {};
     const tiles = Array.isArray(value.tiles) ? value.tiles.map(normalizeTile) : [];
+    const folders = normalizeSiteFolders(value.folders, tiles);
     return {
         id: typeof value.id === 'string' && value.id.trim() ? value.id : `workspace-${index + 1}`,
         title: typeof value.title === 'string' ? value.title : '未命名',
@@ -109,6 +96,7 @@ function normalizeWorkspace(raw: unknown, index: number): Workspace {
         ...(value.sortKey === 'custom' || value.sortKey === 'name' || value.sortKey === 'lastVisited'
             ? {sortKey: value.sortKey}
             : {}),
+        ...(folders.length ? {folders} : {}),
         workspaceLayout: normalizeWorkspaceLayout(value.workspaceLayout),
         tiles,
         revision: normalizeRevision(value.revision),
@@ -298,6 +286,11 @@ export function validateConfigForSaveV6(raw: unknown): ConfigSchemaValidationRes
             addError(errors, `layout[${workspaceIndex}].workspaceLayout 无效`);
         }
 
+        const folders = normalizeSiteFolders(workspace.folders, []);
+        if (workspace.folders !== undefined && (!Array.isArray(workspace.folders) || folders.length !== workspace.folders.length)) {
+            addError(errors, `layout[${workspaceIndex}].folders 含无效或重复的文件夹`);
+        }
+        const folderIds = new Set(folders.map(folder => folder.id));
         const tileIds = new Set<string>();
         workspace.tiles.forEach((tile, tileIndex) => {
             const label = `layout[${workspaceIndex}].tiles[${tileIndex}]`;
@@ -313,6 +306,7 @@ export function validateConfigForSaveV6(raw: unknown): ConfigSchemaValidationRes
                 addError(errors, `${label}.revision 无效`);
             }
             if (tile.tileType === 'site') {
+                if (tile.folderId !== undefined && !folderIds.has(tile.folderId)) addError(errors, `${label}.folderId 指向不存在的文件夹`);
                 if (typeof tile.url !== 'string') addError(errors, `${label}.url 必须是字符串`);
             } else if (!isRecord(tile.settings)) {
                 addError(errors, `${label}.settings 必须是对象`);

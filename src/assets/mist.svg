@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2=".13" y2="1">
+      <stop stop-color="#bfd7ec"/><stop offset=".45" stop-color="#e4eff5"/><stop offset=".76" stop-color="#f9f5f0"/><stop offset="1" stop-color="#c3d7e2"/>
+    </linearGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#fff9e1"/><stop offset=".33" stop-color="#ffe1cb" stop-opacity=".92"/><stop offset="1" stop-color="#ffddd6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="haze" x2=".04" y2="1">
+      <stop stop-color="#87abbf" stop-opacity=".51"/><stop offset=".8" stop-color="#e6f2f6" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="hills" x2=".12" y2="1">
+      <stop stop-color="#79a7bc"/><stop offset=".77" stop-color="#c9dce5"/><stop offset="1" stop-color="#e8f1f5"/>
+    </linearGradient>
+    <linearGradient id="ridge" x2="1" y2=".08">
+      <stop stop-color="#7398b0"/><stop offset=".48" stop-color="#b2ccda"/><stop offset=".77" stop-color="#8ebac8"/><stop offset="1" stop-color="#699bab"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v900H0z"/>
+  <ellipse fill="url(#sun)" cx="1360" cy="273" rx="665" ry="504"/>
+  <path fill="#fff" opacity=".17" d="M0 245Q154 339 513 250T1202 83Q868 136 580 283T0 470Z"/>
+  <path fill="url(#haze)" d="M0 435Q118 494 150 498T274 524Q451 588 515 582T654 580L826 638L1600 850V900H0Z"/>
+  <path fill="url(#haze)" d="M1600 410Q1540 431 1473 479T1370 511L1198 590Q1084 595 901 669T169 852H1600Z"/>
+  <path fill="url(#haze)" d="M0 571Q97 542 214 609T528 679T801 657Q958 626 1053 657T1327 600T1600 551V900H0Z"/>
+  <path fill="url(#hills)" opacity=".68" d="M0 608C154 626 215 718 358 704S550 764 784 775S1060 690 1202 696S1495 590 1600 602V900H0Z"/>
+  <path fill="url(#hills)" d="M1600 681C1461 684 1440 734 1256 739S1027 846 496 822L0 871V900H1600Z"/>
+  <path fill="url(#ridge)" opacity=".66" d="M0 730C102 804 252 762 421 813S826 905 1201 816S1463 816 1600 771V900H0Z"/>
+  <path fill="url(#ridge)" opacity=".77" d="M0 790C274 844 267 903 845 886S1405 878 1600 806V900H0Z"/>
+</svg>

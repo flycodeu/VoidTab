@@ -1,4 +1,4 @@
-import {watch} from 'vue';
+import {watch, onScopeDispose} from 'vue';
 import {applyThemeToDom} from './applyThemeToDom.ts';
 import {applyThemePackCssVars, clearThemePackCssVars} from '../../../core/theme/applyThemePack.ts';
 import {themePackMap} from '../../../core/theme/themePackPresets.ts';
@@ -17,6 +17,7 @@ type ReadabilityLike = {
 type ThemeLike = {
     mode: 'light' | 'dark' | 'system';
 
+    techFont?: boolean;
     techFontFamily: string;
     neonGlow: boolean;
     breathingLight: boolean;
@@ -58,7 +59,7 @@ function applyTechFont(theme: ThemeLike) {
     const html = document.documentElement;
     const fam = theme.techFontFamily || 'default';
 
-    if (fam === 'default') {
+    if (theme.techFont === false || fam === 'default') {
         html.classList.remove('theme-tech-font');
         html.style.removeProperty('--tech-font-family');
         return;
@@ -167,6 +168,15 @@ function applyActivePack(theme: ThemeLike) {
 }
 
 export function useThemeRuntimeSync(store: StoreLike) {
+    const system = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const syncSystem = () => {
+        const theme = store.config.theme;
+        if (theme.mode !== 'system') return;
+        applyThemeToDom(theme);
+        applyReadability(theme);
+    };
+    system?.addEventListener('change', syncSystem);
+    onScopeDispose(() => system?.removeEventListener('change', syncSystem));
     watch(
         () => store.config.theme,
         (theme) => {

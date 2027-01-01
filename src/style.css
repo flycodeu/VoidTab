@@ -23,9 +23,10 @@
     --accent-color-rgb: 10, 132, 255;
 
     --page-fallback: #121214;
-    --default-wallpaper: radial-gradient(circle at 15% 50%, rgba(40, 45, 60, 0.45), transparent 40%),
-    radial-gradient(circle at 85% 30%, rgba(30, 35, 50, 0.42), transparent 40%),
-    linear-gradient(180deg, #161618 0%, #0c0c0e 100%);
+    --scene-ink: url('./assets/ink.svg');
+    --scene-mist: url('./assets/mist.svg');
+    --scene-size: max(100vw, 114svh) 100%;
+    --default-wallpaper: var(--scene-ink);
 
     --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
 
@@ -158,10 +159,7 @@ html.light {
     --accent-color-rgb: 0, 122, 255;
 
     --page-fallback: #eef2f6;
-    --default-wallpaper: radial-gradient(at 0% 0%, rgba(216, 235, 255, 0.75) 0px, transparent 52%),
-    radial-gradient(at 100% 0%, rgba(240, 220, 255, 0.65) 0px, transparent 52%),
-    radial-gradient(at 50% 100%, rgba(240, 248, 255, 0.75) 0px, transparent 55%),
-    linear-gradient(180deg, #eef2f6 0%, #e9edf3 100%);
+    --default-wallpaper: var(--scene-mist);
 
     /*  Light overlay 应该是白雾而不是黑雾 */
     --overlay-rgb: 255, 255, 255;
@@ -299,11 +297,7 @@ body {
     font-family: var(--font-sans);
     color: var(--text-primary);
     background-color: var(--page-fallback);
-    background-image: var(--default-wallpaper);
-    background-size: cover;
-    background-position: center;
-    background-attachment: fixed;
-    background-repeat: no-repeat;
+
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     transition: background-color 0.5s ease, color 0.3s ease;
@@ -552,33 +546,6 @@ textarea:focus-visible,
 .theme-breathing .sidebar-panel {
     animation: sidebar-breath 3s infinite ease-in-out;
     border-right: 1px solid transparent; /* 确保有边框用于动画 */
-}
-
-/* Sidebar rail：不透明 + 适配主题 */
-.sidebar-rail {
-    background: var(--sidebar-surface);
-    border: 1px solid var(--sidebar-border);
-    box-shadow: var(--sidebar-shadow);
-    color: var(--sidebar-text);
-
-    /* 不要 glass blur，避免压字/与壁纸混色 */
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-
-    transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
-}
-
-.sidebar-rail:hover {
-    background: var(--sidebar-surface-hover);
-}
-
-/* 根据左右贴边，去掉贴边那一侧的边框（更像 Edge） */
-.sidebar-rail[data-side="left"] {
-    border-left: none;
-}
-
-.sidebar-rail[data-side="right"] {
-    border-right: none;
 }
 
 .sidebar-divider {

@@ -131,6 +131,26 @@ async function pruneRemoteImageCache(maxEntries = REMOTE_IMAGE_MAX_ENTRIES) {
 }
 
 export const wallpaperStorage = {
+    async imageKeys() {
+        const db = await openDB();
+        try {
+            const keys: string[] = [];
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            // Walk user uploads only. Don't materialize the entire remote cache.
+            const cursor = tx.objectStore(STORE_NAME).openCursor(IDBKeyRange.bound('wp-', 'wp-\uffff'), 'prev');
+            cursor.onsuccess = () => {
+                const current = cursor.result;
+                if (!current) return;
+                const record = current.value as StoredRecord;
+                if (record.type?.startsWith('image/')) keys.push(record.key);
+                current.continue();
+            };
+            await txDone(tx);
+            return keys;
+        } finally {
+            db.close();
+        }
+    },
     async save(file: Blob, mime: string) {
         const key = `wp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
         await putRecord({

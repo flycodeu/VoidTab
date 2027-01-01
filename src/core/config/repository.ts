@@ -47,6 +47,8 @@ type ConfigLoadOptions = {
 export type ConfigSaveOptions = {
     /** Last snapshot known by this tab; used to distinguish edits from stale fields. */
     base?: ConfigV6;
+    /** Explicitly confirmed full backup replacement. Normal edits must merge. */
+    replace?: boolean;
 };
 
 const CONFIG_WRITE_LOCK = 'voidtab-config-write-v1';
@@ -219,7 +221,7 @@ export const configRepository = {
             // Every tab writes a complete config object. Re-read the persisted
             // value while holding the cross-context lock and merge it first, so
             // a stale tab cannot erase a site added by another tab.
-            if (isConfigV6(candidate)) {
+            if (isConfigV6(candidate) && !options.replace) {
                 const stored = await storage.get<any>(CONFIG_KEY, null, 'local');
                 if (stored) {
                     try {

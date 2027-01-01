@@ -1,24 +1,28 @@
 <script setup lang="ts">
-import {computed, defineAsyncComponent, onMounted, onUnmounted, ref} from 'vue';
+import {configureCardKey} from './core/tiles/context';
+import {computed, defineAsyncComponent, provide, onMounted, onUnmounted, ref, watch} from 'vue';
 import {PhSpinner, PhWarning} from '@phosphor-icons/vue';
 import {useTheme} from './shared/composables/theme/useTheme.ts';
 import {useThemeRuntimeSync} from './shared/composables/theme/useThemeRuntimeSync.ts';
 import {useConfigStore} from './stores/useConfigStore';
 import {useUiStore} from './stores/ui/useUiStore.ts';
 import {useDialogs} from './shared/composables/dialog/useDialogs.ts';
-import {useToast} from './shared/composables/useToast';
 import {useAppDragAutoScroll} from './app/composables/useAppDragAutoScroll';
 import {useAppGroupNavigation} from './app/composables/useAppGroupNavigation';
 import {useBackgroundIconRefresh} from './app/composables/useBackgroundIconRefresh';
 import {useDesktopViewport} from './app/composables/useDesktopViewport';
+import {shouldExitHomeMode} from './app/shell/homeModeEscape';
 import type {SidebarPosition} from './core/config/types.ts';
 
-import SideBar from './features/navigation/components/SideBar.vue';
+
 import ContextMenu from './features/context-menu/components/ContextMenu.vue';
 import WallpaperLayer from './app/shell/WallpaperLayer.vue';
-import TopActions from './features/navigation/components/TopActions.vue';
+import {railWidth} from './features/navigation/components/sidebar/railLayout';
+import DesktopActions from './features/navigation/components/DesktopActions.vue';
+import './features/home/modern.css';
+
 import HomeMain from './features/home/components/HomeMain.vue';
-import MobileGroupNav from './features/navigation/components/MobileGroupNav.vue';
+
 import DeleteConfirmHost from './features/confirm-delete/components/DeleteConfirmHost.vue';
 import ConfirmDialog from './shared/ui/dialogs/ConfirmDialog.vue';
 import Toast from './shared/ui/Toast.vue';
@@ -26,6 +30,10 @@ import ErrorBoundary from './shared/ui/ErrorBoundary.vue';
 import AmbientController from './app/shell/AmbientController.vue';
 import MusicMiniPlayer from './app/shell/MusicMiniPlayer.vue';
 
+const SideBar = defineAsyncComponent(() => import('./features/navigation/components/SideBar.vue'));
+const TopActions = defineAsyncComponent(() => import('./features/navigation/components/TopActions.vue'));
+const MobileGroupNav = defineAsyncComponent(() => import('./features/navigation/components/MobileGroupNav.vue'));
+const FolderDialog = defineAsyncComponent(() => import('./features/home/components/FolderDialog.vue'));
 const SettingsModal = defineAsyncComponent(() => import('./features/settings/components/SettingsModal.vue'));
 const WidgetPanel = defineAsyncComponent(() => import('./features/widgets/components/WidgetPanel.vue'));
 const SiteDialog = defineAsyncComponent(() => import('./shared/ui/dialogs/SiteDialog.vue'));
@@ -37,11 +45,17 @@ const DesignerModal = defineAsyncComponent(() => import('./features/designer/com
 
 const store = useConfigStore();
 const ui = useUiStore();
-const toast = useToast();
 useTheme();
 useThemeRuntimeSync(store);
 
 const showAiPanel = ref(false);
+const aiQuery = ref('');
+const initialTab = ref('');
+const advancedWidgets = ref(false);
+const modern = computed(() => store.config.theme.homeStyle === 'modern');
+const homeBackground = computed(() => store.config.theme.wallpaper ? 'custom' : store.config.theme.homeBackground || 'lake');
+const navPosition = computed(() => !store.config.theme.showSidebar ? 'none' :
+    store.config.theme.centerNav ? 'center' : store.config.theme.sidebarPos);
 const showSettings = ref(false);
 const showWidgetModal = ref(false);
 const showPrivacyVault = ref(false);
@@ -74,12 +88,14 @@ const isFocusMode = computed({
 });
 
 function canWheelSwitchGroup() {
-  if (!store.isLoaded) return false;
+  if (!store.isLoaded || store.config.theme.wheelSwitch === false) return false;
   if (isFocusMode.value) return false;
   if (isGlobalEditMode.value) return false;
-  if (showSettings.value || showWidgetModal.value || showAiPanel.value) return false;
+  if (showSettings.value || showWidgetModal.value || showAiPanel.value || ui.folderDialog ||
+      showDesigner.value || showPrivacyVault.value || dialogLogic.siteDialog.show || dialogLogic.groupDialog.show ||
+      document.querySelector('dialog[open], [aria-modal="true"]')) return false;
   if (isTerminalOpen.value) return false;
-  if (ui.dragState?.isDragging) return false;
+  if (ui.contextMenu.show || ui.dragState?.isDragging) return false;
   if (ui.isGroupSorting) return false;
   return true;
 }
@@ -87,7 +103,7 @@ function canWheelSwitchGroup() {
 const groupNavigation = useAppGroupNavigation({
   getGroups: () => workspaceLayout.value,
   getGroupTitle: (id) => workspaceLayout.value.find((group) => group.id === id)?.title || '',
-  shouldUseContinuousScroll: () => store.config.theme.showAllGroupsInMain,
+  shouldUseContinuousScroll: () => !isGlobalEditMode.value && store.config.theme.showAllGroupsInMain,
   isWheelDisabled: () => !canWheelSwitchGroup(),
   announce: (message) => ui.announce(message),
 });
@@ -138,24 +154,68 @@ const closeTerminal = () => {
   store.saveConfig();
 };
 
-const handleToggleEdit = () => {
-  isGlobalEditMode.value = !isGlobalEditMode.value;
+const handleToggleEdit = (groupId?: string) => {
+  const entering = !isGlobalEditMode.value;
+  const current = activeGroupId.value;
+  isGlobalEditMode.value = entering;
+  if (entering && groupId && groupId !== current) selectGroupId(groupId);
+  else if (!entering && store.config.theme.showAllGroupsInMain) selectGroupId(current);
 };
 
+const editingWidgetId = ref('');
 const handleEditWidgetSettings = (item: any) => {
-  widgetPanelGroupId.value = activeGroupId.value;
-  showWidgetModal.value = true;
-
-  const title = item?.title ? `「${item.title}」` : '该组件';
-  toast.info(`已打开组件面板，可在这里管理${title}。`);
-  ui.announce(`已打开组件面板，可管理${item?.title || '该组件'}`);
+  const external = String(item?.tileType || '').startsWith('external:');
+  openWidgetPanel(ui.contextMenu.groupId, external, external ? '' : item.id);
 };
 
-const openWidgetPanel = (groupId?: string) => {
+const openWidgetPanel = (groupId?: string, advanced = false, editId = '') => {
+  editingWidgetId.value = editId;
+  advancedWidgets.value = advanced;
   widgetPanelGroupId.value = groupId || activeGroupId.value;
   showWidgetModal.value = true;
 };
 
+provide(configureCardKey, id => {
+  const group = store.config.layout.find(g => g.tiles.some(t => t.id === id));
+  if (group) openWidgetPanel(group.id, false, id);
+});
+
+const openSettings = (tab = '') => {
+  initialTab.value = tab;
+  showSettings.value = true;
+};
+const settingsRequest = (e: Event) => openSettings((e as CustomEvent).detail?.tab);
+const manageWidgets = () => {
+  showSettings.value = false;
+  openWidgetPanel(activeGroupId.value, true);
+};
+const openAi = (e?: Event) => {
+  aiQuery.value = (e as CustomEvent | undefined)?.detail?.query || '';
+  showAiPanel.value = true;
+};
+const openTerminal = () => { if (!isTerminalOpen.value) handleToggleTerminal(); };
+const submitGroup = (data: unknown) => {
+  const adding = !dialogLogic.groupDialog.isEdit;
+  dialogLogic.onGroupSubmit(data);
+  if (adding) selectGroupId(store.config.layout[store.config.layout.length - 1].id);
+};
+const toggleFocus = () => {
+  isGlobalEditMode.value = false;
+  isFocusMode.value = !isFocusMode.value;
+};
+const closeMode = (event: KeyboardEvent) => {
+  if (!shouldExitHomeMode(event) || ui.contextMenu.show || showSettings.value ||
+      showAiPanel.value || showWidgetModal.value || showPrivacyVault.value || isTerminalOpen.value ||
+      document.querySelector('dialog[open], [aria-modal="true"]')) return;
+  if (isFocusMode.value) isFocusMode.value = false;
+  else if (isGlobalEditMode.value) isGlobalEditMode.value = false;
+};
+const desktopListeners: Record<string, EventListener> = {
+  'voidtab:open-settings': settingsRequest,
+  'voidtab:manage-widgets': manageWidgets,
+  'voidtab:open-ai': openAi,
+  'voidtab:open-terminal': openTerminal,
+};
 const handleMobileViewport = (v: { width: number; isNarrow: boolean }) => {
   mobileViewport.value = v;
 };
@@ -200,15 +260,34 @@ const openPrivacyVaultFromSettings = () => {
   showPrivacyVault.value = true;
 };
 
+// The last selection belongs to this browser, not to synced workspace data.
+const lastGroupKey = 'voidtab.lastGroup';
+let ready = false;
+function rememberSelection() {
+  if (!ready) return;
+  try {
+    if (store.config.theme.rememberGroup && activeGroupId.value) localStorage.setItem(lastGroupKey, activeGroupId.value);
+    else localStorage.removeItem(lastGroupKey);
+  } catch { /* Storage may be disabled by the host browser. */ }
+}
+watch([activeGroupId, () => store.config.theme.rememberGroup], rememberSelection);
 onMounted(async () => {
   if (!store.isLoaded) await store.loadConfig();
-  if (store.config.layout.length > 0) setActiveGroupId(store.config.layout[0].id);
+  let last = '';
+  try { if (store.config.theme.rememberGroup) last = localStorage.getItem(lastGroupKey) || ''; } catch {}
+  const initial = store.config.layout.find(group => group.id === last) || store.config.layout[0];
+  if (initial) {
+    if (initial.id === last && store.config.theme.showAllGroupsInMain) selectGroupId(last);
+    else setActiveGroupId(initial.id);
+  }
+  ready = true;
+  rememberSelection();
 
   backgroundIconRefresh.schedule();
   mountDesktopViewport();
 
-  document.documentElement.classList.toggle('light', store.config.theme.mode === 'light');
-  document.documentElement.classList.toggle('dark', store.config.theme.mode === 'dark');
+  for (const [name, fn] of Object.entries(desktopListeners)) window.addEventListener(name, fn);
+  window.addEventListener('keydown', closeMode);
 
   groupNavigation.mount();
   dragAutoScroll.mount();
@@ -221,6 +300,8 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handlePrivacyShortcut);
   window.removeEventListener('voidtab:open-privacy-vault', openPrivacyVault);
   window.removeEventListener('voidtab:open-designer', openDesigner);
+  for (const [name, fn] of Object.entries(desktopListeners)) window.removeEventListener(name, fn);
+  window.removeEventListener('keydown', closeMode);
   groupNavigation.unmount();
   dragAutoScroll.unmount();
   unmountDesktopViewport();
@@ -243,8 +324,11 @@ onUnmounted(() => {
   <div
       v-else
       class="h-screen w-full relative overflow-hidden font-sans isolate"
+      :data-background="modern ? homeBackground : undefined"
+      :data-nav="modern ? navPosition : undefined"
+      :style="{'--rail-width': railWidth(store.config.theme)+'px'}"
       :class="[
-      { 'theme-tech-font': store.config.theme.techFont },
+      { 'modern-home':modern, 'theme-tech-font': store.config.theme.techFont },
       { 'theme-breathing': store.config.theme.breathingLight },
       { 'theme-neon': store.config.theme.neonGlow }
     ]"
@@ -268,28 +352,33 @@ onUnmounted(() => {
           :class="effectiveSidebarPos === 'right' ? 'flex-row-reverse' : 'flex-row'"
       >
         <header class="absolute top-0 left-0 right-0 z-50 pointer-events-none" aria-label="全局操作">
-          <TopActions
+          <DesktopActions v-if="modern" :group-id="activeGroupId" :focus="isFocusMode" :editing="isGlobalEditMode"
+                          @edit="handleToggleEdit" @focus="toggleFocus" @settings="openSettings"
+                          @widgets="openWidgetPanel()" @group="dialogLogic.openAddGroupDialog"/>
+          <TopActions v-else
               class="pointer-events-auto"
               :sidebarPos="effectiveSidebarPos"
               :showSidebar="showSidebarNav"
               :isFocusMode="isFocusMode"
               :isEditMode="isGlobalEditMode"
               @toggleSidebarPos="toggleSidebarPos"
+              @openSettings="openSettings()"
               @toggleEdit="isGlobalEditMode = !isGlobalEditMode"
               @openWidgets="openWidgetPanel()"
-              @toggleFocus="isFocusMode = !isFocusMode"
-              @toggleAi="showAiPanel = true"
+              @toggleFocus="toggleFocus"
+              @toggleAi="openAi()"
               @toggleTerminal="handleToggleTerminal"
           />
         </header>
 
         <SideBar
-            v-if="showSidebarNav"
-            class="hidden lg:flex z-40"
+            v-if="showSidebarNav && (!modern || navPosition === 'left' || navPosition === 'right')"
+            class="z-40" :class="modern ? 'flex' : 'hidden lg:flex'"
+            :editing="isGlobalEditMode"
             :activeGroupId="activeGroupId"
             :isFocusMode="isFocusMode"
             @update:activeGroupId="selectGroupId"
-            @openSettings="showSettings = true"
+            @openSettings="openSettings()"
             @openGroupDialog="dialogLogic.openAddGroupDialog"
         />
 
@@ -301,40 +390,43 @@ onUnmounted(() => {
             @update:isEditMode="isGlobalEditMode = $event"
             :sidebarPos="effectiveSidebarPos"
             :showSidebar="showSidebarNav"
-            @openSettings="showSettings = true"
+            @openSettings="openSettings()"
             @openGroupDialog="dialogLogic.openAddGroupDialog"
-            @openWidgets="openWidgetPanel(activeGroupId)"
+            @openWidgets="openWidgetPanel"
             :mobileNarrow="mobileViewport.isNarrow"
             :mobileWidth="mobileViewport.width"
+            @select-group="selectGroupId"
+            @toggle-focus="toggleFocus"
             @update:activeGroupId="syncActiveGroupIdFromScroll"
         />
 
-        <ContextMenu
+        <ContextMenu :editing="isGlobalEditMode"
             @toggleEdit="handleToggleEdit"
             @editWidgetSettings="handleEditWidgetSettings"
             @openWidgets="openWidgetPanel"
             @edit="dialogLogic.handleContextMenuEdit"
-            @openSettings="showSettings = true"
+            @openSettings="openSettings"
             @openDevTools="tryOpenDevTools"
         />
       </div>
 
-      <MobileGroupNav
+      <MobileGroupNav v-if="!modern"
           class="z-[70]"
           :show="!isFocusMode && showSidebarNav"
           :groups="store.config.layout"
           :activeGroupId="activeGroupId"
           @update:activeGroupId="selectGroupId"
-          @openSettings="showSettings = true"
+          @openSettings="openSettings()"
           @viewport="handleMobileViewport"
       />
 
       <Transition name="slide-fade">
-        <AiChatPanel v-if="showAiPanel" class="z-[80]" :isOpen="showAiPanel" @close="showAiPanel = false"/>
+        <AiChatPanel v-if="showAiPanel" :initial-query="aiQuery" class="z-[80]" :isOpen="showAiPanel" @close="showAiPanel = false"/>
       </Transition>
 
       <div class="relative z-[100]">
-        <SettingsModal
+        <FolderDialog v-if="ui.folderDialog"/>
+        <SettingsModal :initial-tab="initialTab"
             v-if="showSettings"
             :show="showSettings"
             @close="showSettings = false"
@@ -343,6 +435,8 @@ onUnmounted(() => {
         <WidgetPanel
             v-if="showWidgetModal"
             :isOpen="showWidgetModal"
+            :advanced="advancedWidgets"
+            :edit-id="editingWidgetId"
             :activeGroupId="widgetPanelGroupId || activeGroupId"
             @close="showWidgetModal = false"
         />
@@ -354,6 +448,8 @@ onUnmounted(() => {
             :show="dialogLogic.siteDialog.show"
             :isEdit="dialogLogic.siteDialog.isEdit"
             :initialData="dialogLogic.siteDialog.initialData"
+            :group-id="dialogLogic.siteDialog.groupId"
+            :folder-id="dialogLogic.siteDialog.folderId"
             @close="dialogLogic.siteDialog.show = false"
             @submit="dialogLogic.onSiteSubmit"
         />
@@ -364,7 +460,7 @@ onUnmounted(() => {
             :isEdit="dialogLogic.groupDialog.isEdit"
             :initialData="dialogLogic.groupDialog.initialData"
             @close="dialogLogic.groupDialog.show = false"
-            @submit="dialogLogic.onGroupSubmit"
+            @submit="submitGroup"
         />
 
         <DeleteConfirmHost/>

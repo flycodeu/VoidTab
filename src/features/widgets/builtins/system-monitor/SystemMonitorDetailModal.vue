@@ -121,9 +121,9 @@ const uptime = computed(() => {
       <div class="settings-mask absolute inset-0" @click="emit('close')"></div>
 
       <!-- 弹窗主体：用 settings-surface -->
-      <div class="settings-shell relative w-full max-w-[900px] rounded-[24px] overflow-hidden">
+      <div class="settings-shell relative w-full max-w-[900px] max-h-[88dvh] rounded-[24px] overflow-y-auto overscroll-contain">
         <button
-            @click="emit('close')"
+            @click="emit('close')" aria-label="关闭系统监控"
             class="settings-close absolute top-4 right-4 z-20 p-2 rounded-full"
         >
           <PhX size="20"/>
@@ -164,7 +164,7 @@ const uptime = computed(() => {
           </div>
 
           <!-- 右侧 -->
-          <div class="flex-1 p-6 md:p-8 overflow-y-auto max-h-[80vh]">
+          <div class="flex-1 min-w-0 p-4 md:p-8 md:overflow-y-auto md:max-h-[80vh]">
             <div class="flex items-center gap-2 mb-6">
               <div class="w-1.5 h-1.5 rounded-full settings-dot"></div>
               <span class="text-xs font-bold settings-muted uppercase tracking-widest">Real-time Dashboard</span>

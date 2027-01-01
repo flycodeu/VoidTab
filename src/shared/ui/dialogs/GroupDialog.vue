@@ -62,7 +62,7 @@ const close = () => emit('close');
 const handleSubmit = () => {
   const title = formData.value.title.trim();
   if (!title) {
-    errorMsg.value = '请输入分类名称';
+    errorMsg.value = '请输入分组名称';
     formRef.value?.focusTitle();
     return;
   }

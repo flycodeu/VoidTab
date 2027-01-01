@@ -92,6 +92,45 @@ export const createConfigPersistence = ({
         return task;
     };
 
+    // An explicit restore must not union the imported layout with stale groups.
+    // Commit first, then swap the UI and its baseline together on the same queue.
+    const replaceFromBackup = (incoming: ConfigV6, portable = true): Promise<boolean> => {
+        if (!isLoaded.value) return Promise.resolve(false);
+        const next = cloneJson(incoming);
+        clearPendingSave();
+        externalChangeRun++;
+        const task = saveQueue.then(async () => {
+            try {
+                const local = cloneJson(config.value.runtime);
+                if (portable) next.runtime = local;
+                // Runtime privileges are local, and must never follow an ID reused for another package.
+                next.runtime.sandbox = local.sandbox;
+                next.runtime.tileGrants = local.tileGrants;
+                const types = new Map<string, string>();
+                for (const group of next.layout) for (const tile of group.tiles) {
+                    types.set(tile.id, types.has(tile.id) ? '' : tile.tileType);
+                }
+                for (const grants of [local.tileGrants?.grants,local.sandbox.grants]) {
+                    if (!grants) continue;
+                    for (const [key, grant] of Object.entries(grants)) {
+                        if (types.get(grant.tileId) !== grant.tileType) delete grants[key];
+                    }
+                }
+                const saved = await configRepository.save(next, {replace: true}) as ConfigV6;
+                committedSnapshot = cloneJson(saved);
+                localRevision.value++;
+                suppressNextWatch++;
+                config.value = saved;
+                return true;
+            } catch (error) {
+                onSaveError?.(error);
+                return false;
+            }
+        });
+        saveQueue = task.then(() => undefined, () => undefined);
+        return task;
+    };
+
     const saveConfig = async () => {
         await persistNow();
     };
@@ -105,6 +144,16 @@ export const createConfigPersistence = ({
             saveTimer = null;
         }, 200);
     };
+
+    // A tab can be suspended before the trailing settings change reaches the timer.
+    const flushPending = () => {
+        if (saveTimer !== null) void persistNow();
+    };
+    const onVisibility = () => {
+        if (globalThis.document?.hidden) flushPending();
+    };
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
+    globalThis.window?.addEventListener?.('pagehide', flushPending);
 
     const stopWatching = watch(
         config,
@@ -168,7 +217,9 @@ export const createConfigPersistence = ({
     const refreshConfig = async () => await reconcileFromStorage();
 
     const destroy = () => {
-        clearPendingSave();
+        globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
+        globalThis.window?.removeEventListener?.('pagehide', flushPending);
+        flushPending();
         stopWatching();
         stopWatchingExternal();
     };
@@ -176,6 +227,7 @@ export const createConfigPersistence = ({
     return {
         saveConfig,
         flushConfig,
+        replaceFromBackup,
         refreshConfig,
         saveConfigDebounced,
         markCommittedConfig,

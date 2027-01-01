@@ -260,16 +260,16 @@ const tabLabel: Record<TabKey, string> = {
       <div class="absolute inset-0 bg-black/50 transition-opacity" @click="emit('close')"></div>
 
       <div
-          class="relative w-full max-w-6xl h-[85vh] flex rounded-xl shadow-2xl overflow-hidden transition-colors duration-200 panel-bg border-theme font-sans">
+          class="relative w-full max-w-6xl h-[85dvh] flex flex-col md:flex-row rounded-xl shadow-2xl overflow-hidden transition-colors duration-200 panel-bg border-theme font-sans">
 
-        <div class="flex-1 flex flex-col min-w-0 bg-theme-panel border-r border-theme-border">
+        <div class="flex-1 flex flex-col min-h-0 min-w-0 bg-theme-panel md:border-r border-theme-border">
           <div
-              class="flex items-center px-4 border-b border-theme-border select-none overflow-x-auto gap-1 bg-theme-header">
+              class="flex items-center shrink-0 px-2 md:px-4 border-b border-theme-border select-none overflow-x-auto gap-1 bg-theme-header">
             <button
                 v-for="tab in tabs"
                 :key="tab"
                 @click="activeTab = tab"
-                class="px-6 py-4 text-sm font-medium tracking-wide transition-all border-b-2 whitespace-nowrap"
+                class="px-3 md:px-6 py-3 md:py-4 text-sm font-medium tracking-wide transition-all border-b-2 whitespace-nowrap"
                 :class="activeTab === tab
                  ? 'border-theme-accent text-theme-accent bg-theme-active font-bold'
                    : 'border-transparent text-theme-text-dim hover:text-theme-text hover:bg-theme-hover'"
@@ -279,7 +279,7 @@ const tabLabel: Record<TabKey, string> = {
 
           </div>
 
-          <div class="flex-1 p-8 overflow-y-auto custom-scrollbar relative">
+          <div class="flex-1 p-2 md:p-8 overflow-y-auto custom-scrollbar relative">
             <div class="max-w-4xl mx-auto space-y-6 text-theme-text text-sm">
 
               <div v-if="activeTab === 'second'" class="space-y-5 animate-fade-in">
@@ -443,9 +443,9 @@ const tabLabel: Record<TabKey, string> = {
             </div>
           </div>
 
-          <div class="p-6 border-t border-theme-border bg-theme-contrast">
+          <div class="p-3 md:p-6 border-t border-theme-border bg-theme-contrast">
             <div class="flex justify-between items-center mb-2 text-xs text-theme-text-dim">
-                <span class="font-bold flex items-center gap-2">
+                <span class="font-bold flex items-center gap-2 shrink-0 mr-2">
                   <PhPencilSimple/> 可编辑表达式
                 </span>
               <span :class="inputError ? 'text-red-500 font-bold' : ''">{{ inputError || humanReadable }}</span>
@@ -453,12 +453,13 @@ const tabLabel: Record<TabKey, string> = {
             <div class="relative group">
               <input
                   :value="storedCron"
+                  aria-label="Cron 表达式"
                   @input="handleManualInput"
                   type="text"
-                  class="w-full bg-theme-input border border-theme-border rounded-md p-3 text-lg font-mono font-bold tracking-widest text-theme-accent outline-none focus:border-theme-accent transition-colors shadow-sm"
+                  class="w-full bg-theme-input border border-theme-border rounded-md p-3 pr-12 text-base md:text-lg font-mono font-bold tracking-widest text-theme-accent outline-none focus:border-theme-accent transition-colors shadow-sm"
                   :class="{ 'border-red-500 text-red-500': inputError }"
               />
-              <button @click="copyToClipboard"
+              <button @click="copyToClipboard" aria-label="复制 Cron 表达式"
                       class="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded hover:bg-theme-hover text-theme-text-dim hover:text-theme-accent transition-colors">
                 <PhCopy size="20"/>
               </button>
@@ -466,10 +467,10 @@ const tabLabel: Record<TabKey, string> = {
           </div>
         </div>
 
-        <div class="w-80 flex flex-col bg-theme-sidebar z-10 relative transition-colors duration-200">
+        <div class="w-full md:w-80 h-[28dvh] md:h-auto flex flex-col bg-theme-sidebar z-10 relative transition-colors duration-200">
 
           <div
-              class="p-4 border-b border-theme-border flex justify-between items-center select-none h-[65px] bg-theme-header">
+              class="p-2 md:p-4 border-b border-theme-border flex justify-between items-center select-none shrink-0 md:h-[65px] bg-theme-header">
             <div
                 @click="showThemeMenu = !showThemeMenu"
                 class="flex items-center gap-2 cursor-pointer px-3 py-1.5 rounded-md hover:bg-theme-hover transition-colors relative"
@@ -493,16 +494,16 @@ const tabLabel: Record<TabKey, string> = {
               </div>
             </div>
 
-            <button @click="emit('close')"
+            <button @click="emit('close')" aria-label="关闭 Cron 助手"
                     class="p-1.5 hover:bg-theme-hover rounded-full transition-colors text-theme-text-dim hover:text-theme-text">
               <PhX size="18"/>
             </button>
           </div>
 
-          <div class="flex-1 p-6 overflow-y-auto custom-scrollbar">
-            <div class="flex items-center gap-2 mb-6 text-theme-text">
+          <div class="flex-1 p-3 md:p-6 overflow-y-auto custom-scrollbar">
+            <div class="flex items-center gap-2 mb-2 md:mb-6 text-theme-text">
               <PhClockCounterClockwise size="16" weight="bold" class="text-theme-accent"/>
-              <h3 class="font-bold tracking-wide uppercase text-xs">Future Schedule</h3>
+              <h3 class="font-bold tracking-wide text-xs">接下来的执行时间</h3>
             </div>
 
             <div v-if="nextRunTimes.length > 0" class="space-y-4 relative pl-4">
@@ -515,9 +516,9 @@ const tabLabel: Record<TabKey, string> = {
                 <div
                     class="flex flex-col bg-theme-input p-3 rounded-md border border-transparent group-hover:border-theme-border group-hover:shadow-sm transition-all">
                   <div class="flex justify-between items-center mb-1">
-                    <span class="text-[10px] uppercase font-bold text-theme-text-dim tracking-wider">Run #{{
+                    <span class="text-[10px] uppercase font-bold text-theme-text-dim tracking-wider">第 {{
                         idx + 1
-                      }}</span>
+                      }} 次</span>
                     <span class="text-[10px] text-theme-text-dim">{{ formatDateParts(date).weekday }}</span>
                   </div>
 
@@ -533,7 +534,7 @@ const tabLabel: Record<TabKey, string> = {
 
             <div v-else class="flex flex-col items-center justify-center h-40 text-red-500 opacity-80 text-xs">
               <PhWarning size="32" class="mb-2"/>
-              <span>{{ inputError || 'Invalid Expression' }}</span>
+              <span>{{ inputError || '请检查表达式' }}</span>
             </div>
           </div>
         </div>
@@ -645,12 +646,20 @@ const tabLabel: Record<TabKey, string> = {
 
 /* 单选行 */
 .radio-row {
-  @apply flex items-center gap-3 p-3 rounded border border-transparent cursor-pointer select-none transition-all;
+  display: flex;
+  @apply items-center gap-3 p-3 rounded border border-transparent cursor-pointer select-none transition-all;
   color: var(--text-text);
 }
 
 .radio-row:hover {
   background-color: var(--hover-bg);
+}
+
+@media (max-width: 940px) {
+  .radio-row {padding: 8px; gap: 8px}
+  .radio-row > .flex {flex-wrap: wrap}
+  .radio-row > div {min-width: 0}
+  .radio-row .grid {grid-template-columns: repeat(auto-fit, minmax(34px, 1fr)); gap: 5px}
 }
 
 input[type="radio"] {

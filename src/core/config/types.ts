@@ -1,4 +1,5 @@
 import type {SyncProfile} from '../sync/types';
+import type {FlowGridOptions} from '../tiles/gridMetrics';
 import type {HostFeature, TileInstallRecord, TileInstance, TileLayouts, Workspace, WorkspaceLayout} from '../tiles/contracts';
 
 /** The canonical persisted/runtime configuration schema. */
@@ -139,12 +140,25 @@ export interface WidgetItem {
 export type SiteLayoutMode = 'icon' | 'card';
 
 export interface ThemeConfig {
+    homeStyle?: 'modern' | 'classic';
+    centerNav?: boolean;
+    folderGrid?: 'auto' | '2x2' | '3x3';
+    folderLabel?: 'bottom' | 'right';
+    homeBackground?: 'lake' | 'mist' | 'ink';
+    wallpaperType?: 'image' | 'video' | '';
     mode: 'light' | 'dark' | 'system';
     accent: string;
+    sidebarWidth?: number;
+    sidebarOpacity?: number;
+    sidebarIconsOnly?: boolean;
+    sidebarAutoHide?: boolean;
+    rememberGroup?: boolean;
+    wheelSwitch?: boolean;
     sidebarPos: SidebarPosition;
     showSidebar: boolean;
     showTime: boolean;
     gridMaxWidth: number;
+    flowGrid?: FlowGridOptions;
 
     /** User-configurable ceiling for tile resize (w/h), 1..MAX_TILE_SPAN. Default 6. */
     maxTileSpan: number;
@@ -180,7 +194,9 @@ export interface ThemeConfig {
     density: BookmarkDensity;
 
     showLogoText: boolean;
+    showSidebarTitle: boolean;
     customLogoText: string;
+    customLogoUrl?: string;
 
     showGroupCount: boolean;
 

@@ -20,7 +20,7 @@ import {defaultConfig} from './default';
 import {LEGACY_CONFIG_VERSION} from './types';
 import {createLegacyBufferNote, normalizeMemoCategories, normalizeMemoNotes} from './memoNotes';
 import {cloneDefaultAiPromptTemplates} from './aiPromptTemplates';
-import {MAX_TILE_SPAN, normalizeWorkspaceLayout} from '../tiles/gridMetrics';
+import {MAX_TILE_SPAN, normalizeFlowGrid, normalizeWorkspaceLayout} from '../tiles/gridMetrics';
 import type {GridPlacement, TileLayouts} from '../tiles/contracts';
 
 function deepClone<T>(obj: T): T {
@@ -69,8 +69,8 @@ function normalizeSiteCard(inputSiteCard: any, defSiteCard: any) {
     return {
         w: clampInt(siteCard.w, 1, MAX_TILE_SPAN, defSiteCard.w),
         h: clampInt(siteCard.h, 1, MAX_TILE_SPAN, defSiteCard.h),
-        showRemark: typeof siteCard.showRemark === 'boolean' ? siteCard.showRemark : defSiteCard.showRemark,
-        showDomain: typeof siteCard.showDomain === 'boolean' ? siteCard.showDomain : defSiteCard.showDomain,
+        showRemark: themeFlag(siteCard.showRemark, defSiteCard.showRemark),
+        showDomain: themeFlag(siteCard.showDomain, defSiteCard.showDomain),
     };
 }
 
@@ -82,7 +82,7 @@ function normalizeReadability(inputRb: any, defRb: any) {
         : defRb.mode;
 
     const out: any = {
-        enabled: typeof rb.enabled === 'boolean' ? rb.enabled : defRb.enabled,
+        enabled: themeFlag(rb.enabled, defRb.enabled),
         mode,
         strength: clamp(rb.strength, 0, 100, defRb.strength),
         blur: clamp(rb.blur, 0, 12, defRb.blur),
@@ -102,6 +102,36 @@ const SIDEBAR_POSITIONS = new Set<SidebarPosition>(['left', 'right', 'top', 'bot
 
 function normalizeSidebarPosition(value: any, fallback: SidebarPosition = 'left'): SidebarPosition {
     return SIDEBAR_POSITIONS.has(value as SidebarPosition) ? value as SidebarPosition : fallback;
+}
+
+function themeFlag(value: unknown, fallback: boolean): boolean {
+    if (typeof value === 'boolean') return value;
+    const flag = typeof value === 'string' ? value.trim().toLowerCase() : value;
+    if (flag === 1 || flag === '1' || flag === 'true') return true;
+    if (flag === 0 || flag === '0' || flag === 'false') return false;
+    return fallback;
+}
+
+// Apply the same defaults on load, backup restore and before each storage write.
+function normalizeThemeFields(raw: Record<string, unknown>) {
+    const defaults = defaultConfig.theme;
+    const switches: Record<string, boolean> = {};
+    const fields: Record<string, number | string> = {};
+    for (const [key, fallback] of Object.entries(defaults)) {
+        const value = raw[key];
+        if (typeof fallback === 'boolean') switches[key] = themeFlag(value, fallback);
+        if (typeof fallback === 'number') {
+            const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+            fields[key] = typeof number === 'number' && Number.isFinite(number) ? number : fallback;
+        }
+        if (typeof fallback === 'string') fields[key] = typeof value === 'string' ? value : fallback;
+    }
+    // Before the sidebar had its own switch, only a visible custom title carries over.
+    const customLogoText = String(fields.customLogoText);
+    const title = customLogoText.trim();
+    const legacyTitle = switches.showLogoText && title.length > 0 && title !== defaults.customLogoText;
+    switches.showSidebarTitle = themeFlag(raw.showSidebarTitle, legacyTitle);
+    return {...fields, ...switches, customLogoText};
 }
 
 function normalizeSync(inputSync: any, fallback: SyncProfile): SyncProfile {
@@ -792,35 +822,25 @@ export function normalizeConfig(raw: any): ConfigV5 {
 
     out.sync = normalizeSync(input.sync, base.sync);
 
+    const theme = isRecordLike(input.theme) ? input.theme : {};
     out.theme = {
         ...base.theme,
-        ...(input.theme || {}),
-        showWidgetName: base.theme.showWidgetName ?? true,
+        ...theme,
+        ...normalizeThemeFields(theme),
+        mode: ['light','dark','system'].includes(theme.mode) ? theme.mode : base.theme.mode,
+        density: ['compact','normal','comfortable'].includes(theme.density) ? theme.density : base.theme.density,
+        flowGrid: normalizeFlowGrid(input.theme?.flowGrid),
+        // Older profiles keep their original navigation and wallpaper until they opt in.
+        homeStyle: input.theme?.homeStyle === 'modern' ? 'modern' : 'classic',
+        folderGrid: ['2x2', '3x3'].includes(input.theme?.folderGrid) ? input.theme.folderGrid : 'auto',
+        folderLabel: input.theme?.folderLabel === 'right' ? 'right' : 'bottom',
+        homeBackground: ['lake', 'mist', 'ink'].includes(input.theme?.homeBackground)
+            ? input.theme.homeBackground : 'lake',
         maxTileSpan: clampInt(input.theme?.maxTileSpan, 1, MAX_TILE_SPAN, base.theme.maxTileSpan),
-        showTileAppearanceMenu: typeof input.theme?.showTileAppearanceMenu === 'boolean'
-            ? input.theme.showTileAppearanceMenu
-            : base.theme.showTileAppearanceMenu,
-        showTileSizeMenu: typeof input.theme?.showTileSizeMenu === 'boolean'
-            ? input.theme.showTileSizeMenu
-            : base.theme.showTileSizeMenu,
-        showDesignerMenu: typeof input.theme?.showDesignerMenu === 'boolean'
-            ? input.theme.showDesignerMenu
-            : base.theme.showDesignerMenu,
-        showImportTileMenu: typeof input.theme?.showImportTileMenu === 'boolean'
-            ? input.theme.showImportTileMenu
-            : base.theme.showImportTileMenu,
-        showDevToolsMenu: typeof input.theme?.showDevToolsMenu === 'boolean'
-            ? input.theme.showDevToolsMenu
-            : base.theme.showDevToolsMenu,
+        sidebarWidth: clampInt(input.theme?.sidebarWidth, 44, 100, 54),
+        sidebarOpacity: clampInt(input.theme?.sidebarOpacity, 0, 100, 40),
         sidebarPos: normalizeSidebarPosition(input.theme?.sidebarPos, base.theme.sidebarPos),
-        showSidebar: typeof input.theme?.showSidebar === 'boolean'
-            ? input.theme.showSidebar
-            : base.theme.showSidebar,
-
         siteLayoutMode: (input.theme?.siteLayoutMode === 'card' ? 'card' : 'icon'),
-        showAllGroupsInMain: typeof input.theme?.showAllGroupsInMain === 'boolean'
-            ? input.theme.showAllGroupsInMain
-            : base.theme.showAllGroupsInMain,
         siteCard: normalizeSiteCard(input.theme?.siteCard, base.theme.siteCard),
         readability: normalizeReadability(
             (input.theme as any)?.readability,

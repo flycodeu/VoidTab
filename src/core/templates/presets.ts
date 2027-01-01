@@ -1,3 +1,4 @@
+import {iconDensityPresets} from '../theme/densityPresets';
 import type {Config, Group, SiteItem} from '../config/types';
 
 type TemplateSite = {
@@ -19,7 +20,7 @@ type StarterTemplateGroup = {
     widgets?: Array<{ type: string; title?: string; w?: number; h?: number }>;
 };
 
-type StarterLayoutPresetId = 'minimal' | 'clean' | 'office' | 'developer' | 'legacy';
+type StarterLayoutPresetId = 'home' | 'minimal' | 'clean' | 'office' | 'developer' | 'legacy';
 
 type StarterLayoutPreset = {
     id: StarterLayoutPresetId;
@@ -58,7 +59,7 @@ export type TemplatePreset = {
 export const templatePresets: TemplatePreset[] = [
     {
         id: 'regular',
-        name: '常规布局',
+        name: '连续浏览',
         audience: '默认习惯',
         summary: '左侧分组，连续浏览。',
         accent: '#007AFF',
@@ -71,10 +72,7 @@ export const templatePresets: TemplatePreset[] = [
             showAllGroupsInMain: true,
             showIconName: true,
             showWidgetName: true,
-            iconSize: 60,
-            iconTextSize: 12,
-            radius: 16,
-            gap: 24,
+            ...iconDensityPresets.normal,
             gridMaxWidth: 2000,
             siteCard: {
                 w: 3,
@@ -83,7 +81,7 @@ export const templatePresets: TemplatePreset[] = [
                 showDomain: true,
             },
         },
-        highlights: ['左侧分组', '常规密度', '连续分组'],
+        highlights: ['左侧分组', '标准间距', '连续分组'],
     },
     {
         id: 'compact',
@@ -100,10 +98,7 @@ export const templatePresets: TemplatePreset[] = [
             showAllGroupsInMain: false,
             showIconName: true,
             showWidgetName: true,
-            iconSize: 48,
-            iconTextSize: 11,
-            radius: 12,
-            gap: 14,
+            ...iconDensityPresets.compact,
             gridMaxWidth: 1280,
             siteCard: {
                 w: 2,
@@ -116,9 +111,9 @@ export const templatePresets: TemplatePreset[] = [
     },
     {
         id: 'classic',
-        name: '历史常规',
-        audience: '旧版默认',
-        summary: '旧版默认分组。',
+        name: '单组浏览',
+        audience: '分组切换',
+        summary: '左侧导航，专注当前分组。',
         accent: '#0EA5E9',
         layout: {
             sidebarPos: 'left',
@@ -129,10 +124,7 @@ export const templatePresets: TemplatePreset[] = [
             showAllGroupsInMain: false,
             showIconName: true,
             showWidgetName: true,
-            iconSize: 60,
-            iconTextSize: 12,
-            radius: 16,
-            gap: 24,
+            ...iconDensityPresets.normal,
             gridMaxWidth: 2000,
             siteCard: {
                 w: 3,
@@ -141,7 +133,7 @@ export const templatePresets: TemplatePreset[] = [
                 showDomain: true,
             },
         },
-        highlights: ['旧默认', '左侧分组', '当前分组'],
+        highlights: ['左侧分组', '标准间距', '当前分组'],
     },
     {
         id: 'google',
@@ -262,6 +254,23 @@ export const templatePresets: TemplatePreset[] = [
 ];
 
 const starterLayoutPresets: StarterLayoutPreset[] = [
+    {
+        id: 'home',
+        groups: [{
+            title: '常用',
+            icon: 'House',
+            iconColor: '#147C80',
+            iconBgColor: 'rgba(20, 124, 128, 0.14)',
+            sites: [
+                {title: 'GitHub', url: 'https://github.com', iconType: 'auto', bgColor: '#20242b'},
+                {title: '知乎', url: 'https://www.zhihu.com', iconType: 'auto', bgColor: '#1677ff'},
+                {title: '哔哩哔哩', url: 'https://www.bilibili.com', iconType: 'auto', bgColor: '#fb7299'},
+                {title: 'Notion', url: 'https://www.notion.so', iconType: 'auto', bgColor: '#ffffff'},
+                {title: 'Gmail', url: 'https://mail.google.com', iconType: 'auto', bgColor: '#ffffff'},
+                {title: 'ChatGPT', url: 'https://chatgpt.com', iconType: 'auto', bgColor: '#0f9d84'},
+            ],
+        }],
+    },
     {
         id: 'minimal',
         groups: [
@@ -523,7 +532,7 @@ const buildWidgetItem = (
 });
 
 function getStarterLayoutPreset(id: StarterLayoutPresetId | string) {
-    return starterLayoutPresets.find((item) => item.id === id) || starterLayoutPresets[1];
+    return starterLayoutPresets.find((item) => item.id === id) || starterLayoutPresets.find((item) => item.id === 'clean')!;
 }
 
 export function getTemplatePreset(id: TemplatePresetId | string) {
@@ -559,6 +568,7 @@ export function applyTemplatePreset(config: Config, id: TemplatePresetId | strin
     const preset = getTemplatePreset(id);
     const layout = preset.layout;
 
+    config.theme.centerNav = false;
     config.theme.accent = preset.accent;
     config.theme.sidebarPos = layout.sidebarPos;
     config.theme.showSidebar = layout.showSidebar;
@@ -573,6 +583,7 @@ export function applyTemplatePreset(config: Config, id: TemplatePresetId | strin
     config.theme.radius = layout.radius;
     config.theme.gap = layout.gap;
     config.theme.gridMaxWidth = layout.gridMaxWidth;
+    config.theme.flowGrid = {};
     config.theme.siteCard = {
         ...config.theme.siteCard,
         ...layout.siteCard,
@@ -598,6 +609,7 @@ export function isTemplatePresetActive(config: Config, id: TemplatePresetId | st
         && Number(theme.radius) === layout.radius
         && Number(theme.gap) === layout.gap
         && Number(theme.gridMaxWidth) === layout.gridMaxWidth
+        && !Object.keys(theme.flowGrid ?? {}).length
         && Number(theme.siteCard?.w) === layout.siteCard.w
         && Number(theme.siteCard?.h) === layout.siteCard.h
         && !!theme.siteCard?.showRemark === layout.siteCard.showRemark

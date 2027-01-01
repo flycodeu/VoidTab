@@ -1,0 +1,116 @@
+/* The wallpaper sets foreground contrast independently from the panel theme. */
+.modern-home {
+    --home-ink: #fff;
+    --home-panel: rgb(12 40 55 / .72);
+    --home-border: #ffffff32;
+    --home-hover: #f1ffff22;
+    --home-text-shadow: 0 1px 3px #031924de, 0 1px 8px #031924e5, 0 1px 17px #041723ac;
+    font-family: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    text-shadow: none;
+}
+.modern-home[data-background="mist"],html.light .modern-home[data-background="custom"] {
+    --home-ink: #173644;
+    --home-panel: rgb(255 255 255 / .85);
+    --home-border: #17364418;
+    --home-hover: #1e485617;
+    --home-text-shadow: none;
+}
+.modern-home[data-background="custom"] .wallpaper-layer:after {
+    content:""; position:absolute; inset:0;
+    background:color-mix(in srgb,var(--home-panel) 40%,transparent);
+}
+.modern-home[data-background="lake"] .wallpaper-layer {
+    background:linear-gradient(to bottom,#081e2905 10%,#0923320c 36%,#0a243352 66%,#0417220f 86%,#02152047),
+    #123446 url('../../assets/lake.webp') center/cover no-repeat;
+}
+.modern-home[data-background="ink"] {
+    --home-panel: rgb(15 29 54 / .75);
+    --home-text-shadow: 0 1px 4px #06153090;
+}
+.modern-home[data-background="ink"] .wallpaper-layer {background: #10213c var(--scene-ink) center / var(--scene-size) no-repeat}
+.modern-home[data-background="mist"] .wallpaper-layer {background: #deedf6 var(--scene-mist) center / var(--scene-size) no-repeat}
+.modern-home:is([data-background=ink],[data-background=mist]) .search-shell {
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--home-border);
+}
+.modern-home[data-background=mist] .search-box {--search-background: #ffffffbd}
+.modern-home {--rail-inset: max(0px, calc((var(--rail-width) - 40px) / 2))}
+.modern-home[data-nav=left] header .brand {left:calc(var(--rail-inset) + 5px)}
+.modern-home[data-nav=left] header footer {left:var(--rail-inset)}
+.modern-home[data-nav=right] header footer {right:var(--rail-inset)}
+.modern-home[data-nav=right] header .actions {right:var(--rail-inset)}
+.modern-home[data-nav=left] header footer button:first-child,
+.modern-home[data-nav=right] header footer button:last-child {width:40px;padding:0}
+.modern-home[data-nav=left] header footer button:first-child span,
+.modern-home[data-nav=right] header footer button:last-child span {display:none}
+.modern-home:not([data-background="custom"]) .readability-layer {display:none}
+.modern-home .bookmark-icon .brand-mark svg {width:100%;height:100%}
+.modern-home .bookmark-icon .site-icon-container {box-shadow:0 4px 12px #04132123,0 1px 3px #091e3017,inset 0 1px #ffffff38}
+.modern-home .bookmark-icon .truncate {letter-spacing:.1px}
+.modern-home .bookmark-icon .mt-1 {margin-top:5px}
+.modern-home .bookmark-icon .site-icon-container img {object-fit:contain}
+.modern-home .desktop-grid .site-card .card-shell {background:var(--home-panel);border-color:var(--home-border)}
+.modern-home .desktop-grid .site-card:hover .card-shell {border-color:var(--accent-color)}
+.modern-home .desktop-main {
+    --main-top:clamp(48px,calc(7svh + 7px),102px);
+    display:flex;flex-direction:column;align-items:center;padding:var(--main-top) 20px 0;
+}
+.modern-home .desktop-main>* {flex-shrink:0}
+.modern-home .desktop-main.no-clock {--main-top:clamp(90px,16svh,178px)}
+.modern-home .desktop-main.focused {padding:clamp(95px,26svh,370px) 20px 10px}
+.modern-home .desktop-main.arranging {padding-top:88px}
+.modern-home .desktop-main.arranging .desktop-mast {display:none}
+.modern-home .desktop-mast {margin:0 0 clamp(19px,3svh,32px);text-align:center}
+.modern-home .desktop-search {position:relative;display:flex;justify-content:center;width:min(100%,620px);z-index:41}
+.modern-home .desktop-main:not(.focused){max-height:calc(100% - 62px - env(safe-area-inset-bottom))}
+.modern-home .desktop-content {width:100%;padding-bottom:16px}
+.modern-home .desktop-content.without-tabs {margin-top:clamp(28px,5svh,44px)}
+.modern-home:is([data-nav=left],[data-nav=right]) .desktop-main:not(.focused){padding-inline:max(90px,calc(var(--rail-width) + 24px))}
+.modern-home[data-nav=top] .desktop-main:not(.focused){padding-top:max(62px,var(--main-top))}
+.modern-home[data-nav=bottom] .desktop-main:not(.focused){max-height:calc(100% - 78px - env(safe-area-inset-bottom))}
+.modern-home .desktop-grid .group-edit-title {color:var(--home-ink);background:var(--home-panel);border-radius:16px;padding:10px 14px;max-width:990px;margin:0 auto 18px;flex-wrap:wrap;backdrop-filter:blur(16px)}
+.modern-home .group-edit-title>div {flex-wrap:wrap}
+.modern-home .group-edit-title :is(button,select) {color:inherit}
+.modern-home .group-edit-title .layout-mode-chip {background:var(--home-hover);border-color:var(--home-border)}
+.modern-home .desktop-grid .empty-state {
+    width:min(435px,100%);margin:0 auto;padding:24px 14px;min-height:0;
+    background:var(--home-panel);border:1px solid var(--home-border);border-radius:22px;backdrop-filter:blur(18px);
+}
+.modern-home .desktop-grid .empty-icon {display:none}
+.modern-home .desktop-grid .empty-title {font-size:17px;color:var(--home-ink)}
+.modern-home .desktop-grid .empty-description {color:var(--home-ink);opacity:.8;margin-bottom:19px;font-size:13px}
+.modern-home .desktop-grid .empty-actions {gap:10px}
+.modern-home .desktop-grid .btn {border-radius:12px;padding:10px 16px}
+.modern-home .desktop-grid .btn-primary {background:var(--accent-color);color:var(--accent-ink);box-shadow:none}
+.modern-home .desktop-grid .btn-secondary {background:var(--home-hover);color:var(--home-ink)}
+.modern-home .desktop-grid .group-summary {margin:0 auto 20px}
+.modern-home .desktop-grid .group-summary :is(h2,h3,span,button) {color:var(--home-ink);text-shadow:var(--home-text-shadow)}
+.modern-home .desktop-grid .group-summary .absolute :is(button,span) {color:white;text-shadow:none}
+.modern-home .desktop-grid .group-summary h2 {font-size:17px}
+.modern-home .desktop-grid .group-edit-title .is-canvas{color:var(--accent-ink);background:var(--accent-color)}
+.modern-home .desktop-grid .edit-grid-shell{border-color:var(--home-border);background:color-mix(in srgb,var(--home-panel) 32%,transparent)}
+.modern-home .site-tile:focus-within{z-index:1}
+.modern-home ~ .toast-container {top:76px}
+@media(max-width:640px){.modern-home ~ .toast-container{top:66px}}
+@media(max-width:780px){
+  .modern-home[data-nav=top] .desktop-main:not(.focused){padding-top:137px}
+  .modern-home:is([data-nav=left],[data-nav=right]) .desktop-main:not(.focused){padding-inline:calc(var(--rail-width) + 14px)}
+  .modern-home .desktop-main {--main-top:70px}
+}
+@media(max-width:620px){
+  .modern-home .desktop-main{padding-inline:16px}
+  .modern-home[data-nav=left] .desktop-main:not(.focused){padding-right:16px}
+  .modern-home[data-nav=right] .desktop-main:not(.focused){padding-left:16px}
+  .modern-home .desktop-mast{margin-bottom:25px}
+  .modern-home .group-edit-title{letter-spacing:normal}
+}
+@media(max-width:620px) and (hover:hover) and (pointer:fine){
+  .modern-home:is([data-nav=left],[data-nav=right]):has(.rail-anchor.retract) .desktop-main:not(.focused){padding-inline:16px}
+}
+@media(max-height:640px){
+  .modern-home .desktop-main{--main-top:70px}
+  .modern-home .desktop-mast{margin-bottom:16px}
+}
+@media(prefers-reduced-motion:reduce){
+  .modern-home *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}

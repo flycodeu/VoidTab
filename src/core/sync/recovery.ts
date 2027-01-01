@@ -33,11 +33,13 @@ function createRecord(
 }
 
 function collectLayoutOverlapRecords(workspace: Workspace, now: number): SyncRecoveryRecord[] {
+    if (workspace.workspaceLayout.mode !== 'canvas') return [];
     const records: SyncRecoveryRecord[] = [];
     const profiles = ['desktop', 'tablet', 'mobile'] as const;
 
     for (const profile of profiles) {
         const placements: Array<{tile: TileInstance; placement: GridPlacement}> = workspace.tiles
+            .filter(tile => tile.tileType !== 'site' || !tile.folderId)
             .map((tile) => {
                 const placement = tile.layouts[profile];
                 return placement ? {tile, placement: clonePlacement(placement)} : null;
@@ -60,6 +62,34 @@ function collectLayoutOverlapRecords(workspace: Workspace, now: number): SyncRec
     }
 
     return records;
+}
+
+function packageUnavailable(config: ConfigV6, type: string) {
+    const install = config.tileInstalls[type];
+    return !install?.manifest || !install.views || install.enabled === false;
+}
+
+export function takeMissingPackageRecords(config: ConfigV6, workspaceId: string, tileId?: string) {
+    const records = config.sync.recoveryRecords || [];
+    const removed = records.filter(record => record.kind === 'missing-package'
+        && record.workspaceId === workspaceId && (tileId === undefined || record.tileId === tileId));
+    if (removed.length) {
+        const ids = new Set(removed.map(record => record.id));
+        config.sync.recoveryRecords = records.filter(record => !ids.has(record.id));
+    }
+    return removed;
+}
+
+export function restoreMissingPackageRecords(config: ConfigV6, removed: SyncRecoveryRecord[]) {
+    if (!removed.length) return;
+    const records = config.sync.recoveryRecords ??= [];
+    const ids = new Set(records.map(record => record.id));
+    for (const record of removed) {
+        if (!ids.has(record.id) && record.tileType && packageUnavailable(config, record.tileType)) {
+            records.push(record);
+            ids.add(record.id);
+        }
+    }
 }
 
 export function createSyncRecoveryRecords(
@@ -98,8 +128,7 @@ export function createSyncRecoveryRecords(
     for (const workspace of config.layout) {
         for (const tile of workspace.tiles) {
             if (!isExternalTileType(tile.tileType)) continue;
-            const install = config.tileInstalls[tile.tileType];
-            if (!install || !install.manifest || !install.views || install.enabled === false) {
+            if (packageUnavailable(config, tile.tileType)) {
                 push(createRecord(
                     'missing-package',
                     `卡片 ${tile.title || tile.id} 的组件包未安装；布局和实例设置已保留`,
@@ -123,10 +152,12 @@ export function ignoreSyncRecoveryRecord(
 }
 
 function compactWorkspaceLayouts(workspace: Workspace) {
+    if (workspace.workspaceLayout.mode !== 'canvas') return;
     const profiles = ['desktop', 'tablet', 'mobile'] as const;
     for (const profile of profiles) {
         const placements: Record<string, GridPlacement> = {};
         for (const tile of workspace.tiles) {
+            if (tile.tileType === 'site' && tile.folderId) continue;
             const placement = tile.layouts[profile];
             if (placement) placements[tile.id] = clonePlacement(placement);
         }

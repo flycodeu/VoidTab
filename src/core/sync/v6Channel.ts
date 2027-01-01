@@ -7,7 +7,7 @@ import type {TileInstallIntent, TileInstallRecord} from '../tiles/contracts.ts';
 import {createRestoredTileInstallsFromIntents, createTileInstallIntents} from '../tiles/packageStore.ts';
 import type {SyncFileOptions, SyncOpResult, SyncProfile} from './types.ts';
 import {createSyncRecoveryRecords} from './recovery.ts';
-import {mergeTilesByRevision} from './revisionMerge.ts';
+import {compareRevisionStamp, mergeTilesByRevision, reconcileSiteMoves} from './revisionMerge.ts';
 
 export const V6_CONFIG_VERSION = 6 as const;
 export const V6_MIN_READER_VERSION = 6 as const;
@@ -157,35 +157,45 @@ export function mergeConfigV6SyncExportWithLocal(
     });
     const remote = restored.config;
     const next = cloneJson(remote);
-    const localWorkspaces = new Map(local.layout.map((workspace) => [workspace.id, workspace]));
-    const remoteWorkspaces = new Map(remote.layout.map((workspace) => [workspace.id, workspace]));
+    const {localWorkspaces, remoteWorkspaces} = reconcileSiteMoves(local.layout, remote.layout);
     const records = [...restored.recoveryRecords];
     const mergedLayout = [];
 
-    for (const remoteWorkspace of remote.layout) {
+    for (const remoteWorkspace of remoteWorkspaces.values()) {
         const localWorkspace = localWorkspaces.get(remoteWorkspace.id);
         if (!localWorkspace) {
             mergedLayout.push(cloneJson(remoteWorkspace));
             continue;
         }
 
+        const workspaceOrder = compareRevisionStamp(localWorkspace.revision, remoteWorkspace.revision);
         const merge = mergeTilesByRevision(localWorkspace.tiles, remoteWorkspace.tiles, {
             workspaceId: remoteWorkspace.id,
+            preferRemoteOrder: workspaceOrder < 0,
+            canvas: (workspaceOrder > 0 ? localWorkspace : remoteWorkspace).workspaceLayout.mode === 'canvas',
             now,
         });
         records.push(...merge.records);
-        const localNewerWorkspace = localWorkspace.revision.sequence > remoteWorkspace.revision.sequence
-            || (
-                localWorkspace.revision.sequence === remoteWorkspace.revision.sequence
-                && localWorkspace.revision.updatedAt > remoteWorkspace.revision.updatedAt
-            );
-        mergedLayout.push({
-            ...(localNewerWorkspace ? cloneJson(localWorkspace) : cloneJson(remoteWorkspace)),
-            tiles: merge.tiles,
-        });
+        const localNewerWorkspace = workspaceOrder > 0;
+        const workspace = cloneJson(localNewerWorkspace ? localWorkspace : remoteWorkspace);
+        const other = localNewerWorkspace ? remoteWorkspace : localWorkspace;
+        workspace.tiles = merge.tiles;
+        // Individual sites can win their revision comparison on a different
+        // device than the workspace. Preserve the folders those sites still use.
+        if (other.folders?.length) {
+            const needed = new Set<string>();
+            for (const tile of workspace.tiles) {
+                if (tile.tileType === 'site' && tile.folderId) needed.add(tile.folderId);
+            }
+            for (const folder of workspace.folders || []) needed.delete(folder.id);
+            for (const folder of other.folders) {
+                if (needed.has(folder.id)) (workspace.folders ??= []).push({...folder});
+            }
+        }
+        mergedLayout.push(workspace);
     }
 
-    for (const localWorkspace of local.layout) {
+    for (const localWorkspace of localWorkspaces.values()) {
         if (!remoteWorkspaces.has(localWorkspace.id)) mergedLayout.push(cloneJson(localWorkspace));
     }
 

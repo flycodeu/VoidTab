@@ -5,6 +5,7 @@ import {
     LOCAL_WALLPAPER_MARKER,
     CTX_MENU_SET_WALLPAPER_ID
 } from './core/config/keys';
+import {scheduleClipboard, validTicket, type ClipboardTicket} from './core/privacy/passwordClipboard';
 import {fetchWithRetry} from './shared/utils/network';
 
 // 监听安装事件：创建右键菜单
@@ -62,3 +63,33 @@ async function convertImageToBase64(url: string) {
         console.error('图片下载失败:', error);
     }
 }
+
+// Chromium keeps clipboard work separate from the service worker. Firefox
+// already supplies a background document. No login text crosses this channel.
+let opening: Promise<void> | undefined;
+async function armClipboard(ticket: ClipboardTicket) {
+    if (typeof document !== 'undefined') {
+        scheduleClipboard(ticket,true);
+        return true;
+    }
+    if (!chrome.offscreen) return false;
+    const loaded = chrome.runtime.getContexts
+        ? (await chrome.runtime.getContexts({documentUrls:[chrome.runtime.getURL('clipboard.html')]})).length > 0
+        : await chrome.offscreen.hasDocument();
+    if (!loaded) {
+        opening ??= chrome.offscreen.createDocument({
+            url:'clipboard.html',
+            reasons:[chrome.offscreen.Reason.CLIPBOARD],
+            justification:'复制登录密码 30 秒后，仅清除仍属于本次复制的内容。',
+        }).finally(() => {opening = undefined;});
+        await opening;
+    }
+    return await chrome.runtime.sendMessage({type:'voidtab:offscreen-expiry',ticket});
+}
+
+chrome.runtime.onMessage.addListener((msg,sender,respond) => {
+    if (sender.id !== chrome.runtime.id || sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('index.html') ||
+        msg?.type !== 'voidtab:schedule-expiry' || !validTicket(msg.ticket)) return;
+    armClipboard(msg.ticket).then(respond, () => respond(false));
+    return true;
+});

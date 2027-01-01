@@ -1,815 +1,305 @@
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue';
+import {computed, onBeforeUnmount, ref, watch} from 'vue';
+import {useResizeObserver, useWindowSize} from '@vueuse/core';
 import {VueDraggable} from 'vue-draggable-plus';
-import {useConfigStore} from '../../../stores/useConfigStore.ts';
-import {useUiStore} from '../../../stores/ui/useUiStore.ts';
-import {PhPlus, PhGear} from '@phosphor-icons/vue';
-import type {SidebarPosition} from '../../../core/config/types.ts';
-
+import {PhGear, PhPlus} from '@phosphor-icons/vue';
+import {useConfigStore} from '../../../stores/useConfigStore';
+import {useUiStore} from '../../../stores/ui/useUiStore';
+import type {RuntimeWorkspace} from '../../../core/tiles/tileAccess';
+import GroupPicker from './GroupPicker.vue';
+import {railLayout} from './sidebar/railLayout';
 import SidebarGroupButton from './sidebar/SidebarGroupButton.vue';
-import {useSidebarDragHandlers} from '../composables/useSidebarDragHandlers.ts';
+import {useSidebarDragHandlers} from '../composables/useSidebarDragHandlers';
 import BrandLogo from '../../../app/shell/BrandLogo.vue';
 
 const ui = useUiStore();
 const store = useConfigStore();
-
-const props = defineProps<{ activeGroupId: string; isFocusMode: boolean }>();
+const props = defineProps<{ activeGroupId: string; isFocusMode: boolean; editing: boolean }>();
 const emit = defineEmits<{
   (e: 'update:activeGroupId', id: string): void;
   (e: 'openSettings'): void;
   (e: 'openGroupDialog'): void;
 }>();
 
-const handleGroupContextMenu = (e: MouseEvent, group: any) => {
-  e.preventDefault();
-  e.stopPropagation();
+const handleGroupContextMenu = (e: MouseEvent, group: RuntimeWorkspace) => {
   ui.openContextMenu(e, group, 'group', group.id);
 };
-
 const {handleDragEnter, handleDragLeave, handleDrop} = useSidebarDragHandlers({
   dragState: ui.dragState,
   getActiveGroupId: () => props.activeGroupId,
   setActiveGroupId: (id) => emit('update:activeGroupId', id),
-  moveSite: (from, to, siteId) => store.moveSite(from, to, siteId),
-  endDrag: () => ui.setDragState(false),
-  hoverDelay: 600
+  hoverDelay: 600,
 });
 
-const shouldShowDropHint = (groupId: string) => {
-  return !!(ui.dragState?.isDragging && props.activeGroupId !== groupId);
-};
-
-const sidebarPos = computed<SidebarPosition>(() => {
-  const value = store.config.theme.sidebarPos;
-  return value === 'right' || value === 'top' || value === 'bottom' ? value : 'left';
-});
-
+const theme = computed(() => store.config.theme);
+const sidebarPos = computed(() => theme.value.sidebarPos || 'left');
 const isHorizontal = computed(() => sidebarPos.value === 'top' || sidebarPos.value === 'bottom');
-const sidebarOrientation = computed(() => isHorizontal.value ? 'horizontal' : 'vertical');
-const shouldRenderSidebar = computed(() => !props.isFocusMode && store.config.theme.showSidebar !== false);
+const shouldRenderSidebar = computed(() => !props.isFocusMode && theme.value.showSidebar !== false);
+const logoUrl = computed(() => theme.value.customLogoUrl);
+const title = computed(() => !theme.value.sidebarIconsOnly && theme.value.showSidebarTitle
+    ? theme.value.customLogoText?.trim() || 'VoidTab' : '');
+const modern = computed(() => theme.value.homeStyle === 'modern');
+const showBrand = computed(() => !modern.value && !isHorizontal.value && !!(logoUrl.value || title.value));
+const {height} = useWindowSize();
+const rail = computed(() => railLayout(height.value, store.config.layout.length, modern.value, showBrand.value, props.editing, theme.value.sidebarIconsOnly));
+const railStyle = computed(() => ({
+  '--rail-alpha': (theme.value.sidebarOpacity ?? 40) / 100,
+  '--rail-top': rail.value.top + 'px',
+  '--rail-bottom': rail.value.inset + 'px',
+  '--rail-action': rail.value.action + 'px',
+  '--rail-gap': rail.value.gap + 'px',
+  '--rail-picker': rail.value.picker + 'px',
+  '--group-size': rail.value.row + 'px',
+  '--rail-height': rail.value.slots * rail.value.row + 'px',
+  '--sidebar-breath-duration': Math.min(12, Math.max(1, Number(theme.value.breathingDuration) || 3)) + 's',
+}));
 
 const listRef = ref<HTMLElement | null>(null);
 let activeScrollRaf: number | null = null;
 
-const clampScroll = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-
-const getActiveScrollBehavior = (): ScrollBehavior => {
-  if (typeof window === 'undefined') return 'auto';
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth';
-};
-
-const findGroupButtonEl = (host: HTMLElement, id: string) => {
-  return Array.from(host.querySelectorAll<HTMLElement>('[data-group-id]'))
-      .find((el) => el.dataset.groupId === id) || null;
-};
-
-const scrollActiveGroupIntoView = (id: string) => {
+// Keep the selected button visible without shifting buttons that already fit.
+function scrollActiveGroupIntoView(id: string, animate = true) {
   if (activeScrollRaf != null) cancelAnimationFrame(activeScrollRaf);
   activeScrollRaf = requestAnimationFrame(() => {
     activeScrollRaf = null;
-
     const host = listRef.value;
-    if (!host) return;
-
-    const el = findGroupButtonEl(host, id);
+    if (!host || !host.clientWidth || !host.clientHeight || ui.isGroupSorting) return;
+    const el = Array.from(host.querySelectorAll<HTMLElement>('[data-group-id]'))
+        .find(button => button.dataset.groupId === id);
     if (!el) return;
 
-    const hostRect = host.getBoundingClientRect();
-    const elRect = el.getBoundingClientRect();
-    const behavior = getActiveScrollBehavior();
-
+    const frame = host.getBoundingClientRect();
+    const item = el.getBoundingClientRect();
+    const behavior = animate && (isHorizontal.value || Math.abs(item.top - frame.top) < frame.height * 1.5) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto';
     if (isHorizontal.value) {
-      const currentCenter = elRect.left - hostRect.left + host.scrollLeft + elRect.width / 2;
-      const targetLeft = clampScroll(
-          currentCenter - host.clientWidth / 2,
-          0,
-          Math.max(0, host.scrollWidth - host.clientWidth)
-      );
+      if (item.left >= frame.left && item.right <= frame.right) return;
+      const targetLeft = host.scrollLeft + (item.left < frame.left ? item.left - frame.left : item.right - frame.right);
       host.scrollTo({left: targetLeft, behavior});
-      return;
+    } else {
+      if (item.top >= frame.top - 1 && item.bottom <= frame.bottom + 1) return;
+      const targetTop = host.scrollTop + (item.top < frame.top ? item.top - frame.top : item.bottom - frame.bottom);
+      host.scrollTo({top: targetTop, behavior});
     }
-
-    const currentCenter = elRect.top - hostRect.top + host.scrollTop + elRect.height / 2;
-    const targetTop = clampScroll(
-        currentCenter - host.clientHeight / 2,
-        0,
-        Math.max(0, host.scrollHeight - host.clientHeight)
-    );
-    host.scrollTo({top: targetTop, behavior});
   });
-};
+}
+watch(() => props.activeGroupId, id => scrollActiveGroupIntoView(id), {flush: 'post'});
+watch([sidebarPos, () => store.config.layout.map(group => group.id)], () => {
+  scrollActiveGroupIntoView(props.activeGroupId, false);
+}, {flush: 'post'});
+useResizeObserver(listRef, () => scrollActiveGroupIntoView(props.activeGroupId, false));
 
-watch(
-    () => [props.activeGroupId, sidebarPos.value, store.config.layout.length],
-    async ([id]) => {
-      await nextTick();
-      scrollActiveGroupIntoView(String(id || ''));
-    },
-    {immediate: true}
-);
-
-const containerClass = computed(() => {
-  if (sidebarPos.value === 'top') {
-    return 'fixed top-0 left-0 right-0 z-40 pointer-events-none flex justify-center px-4 pt-3';
-  }
-  if (sidebarPos.value === 'bottom') {
-    return 'fixed bottom-0 left-0 right-0 z-40 pointer-events-none flex justify-center px-4 pb-4';
-  }
-  return `fixed inset-y-0 z-40 pointer-events-none flex flex-col justify-center py-6 px-3 ${sidebarPos.value === 'right' ? 'right-0 items-end' : 'left-0 items-start'}`;
-});
-
-const railClass = computed(() => {
-  if (sidebarPos.value === 'top' || sidebarPos.value === 'bottom') return 'rounded-[26px]';
-  return 'rounded-[28px]';
-});
-
-const railLayoutClass = computed(() => {
-  return isHorizontal.value
-      ? 'hidden lg:flex pointer-events-auto h-[58px] flex-row items-center transition-all duration-300 overflow-hidden sidebar-rail sidebar-rail--horizontal'
-      : 'hidden lg:flex pointer-events-auto max-h-[86vh] w-[62px] flex-col items-center transition-all duration-300 overflow-hidden sidebar-rail';
-});
-
-const brandBlockClass = computed(() => {
-  return isHorizontal.value
-      ? 'flex-shrink-0 h-full px-3 flex flex-row items-center border-r gap-2 sidebar-divider'
-      : 'flex-shrink-0 pt-3 pb-2 w-full flex flex-col items-center border-b gap-1.5 sidebar-divider';
-});
-
-const listShellClass = computed(() => {
-  return isHorizontal.value
-      ? 'w-full min-w-0 h-full px-2 overflow-x-auto overflow-y-hidden no-scrollbar flex items-center justify-start scroll-smooth cursor-grab active:cursor-grabbing'
-      : 'flex-1 w-full px-1.5 overflow-y-auto no-scrollbar py-2 space-y-1.5';
-});
-
-const listShellStyle = computed(() => {
-  return isHorizontal.value ? undefined : {
-    maxHeight: 'calc(86vh - 140px)',
-    minHeight: '120px',
-  };
-});
-
-const draggableClass = computed(() => {
-  return isHorizontal.value ? 'flex flex-row items-center gap-2 py-1 w-max min-w-max' : 'flex flex-col gap-1.5';
-});
-
-const addButtonClass = computed(() => {
-  return isHorizontal.value
-      ? 'w-10 h-10 shrink-0 rounded-xl flex items-center justify-center transition-all group sidebar-add-btn'
-      : 'w-full h-10 rounded-xl flex items-center justify-center transition-all group sidebar-add-btn';
-});
-
-const footerClass = computed(() => {
-  return isHorizontal.value
-      ? 'flex-shrink-0 h-full px-3 flex items-center justify-center sidebar-footer sidebar-footer--horizontal'
-      : 'flex-shrink-0 w-full p-2.5 flex justify-center sidebar-footer';
-});
-
-const transitionName = computed(() => {
-  if (sidebarPos.value === 'right') return 'slide-fade-right';
-  if (sidebarPos.value === 'top') return 'slide-fade-top';
-  if (sidebarPos.value === 'bottom') return 'slide-fade-bottom';
-  return 'slide-fade';
-});
-
-const breathSeconds = computed<number>(() => {
-  const raw = Number((store.config.theme as any).breathingDuration ?? 3);
-  if (!Number.isFinite(raw)) return 3;
-  return Math.min(12, Math.max(1, raw));
-});
-
-const railStyle = computed(() => {
-  const gridMaxWidth = Number(store.config.theme.gridMaxWidth || 1600);
-  const horizontalMaxWidth = Math.max(720, Math.min(1160, gridMaxWidth + 80));
-  return {
-    '--sidebar-breath-duration': `${breathSeconds.value}s`,
-    '--sidebar-horizontal-max-width': `${horizontalMaxWidth}px`,
-  } as Record<string, string>;
-});
-
-const isGroupSorting = ref(false);
-const HORIZONTAL_WHEEL_SPEED = 2.8;
-const SORTING_WHEEL_SPEED = 1.8;
-const MAX_WHEEL_STEP = 280;
-
-const canScrollSidebarList = () => {
+// The global wheel handler changes groups. While reordering, scroll just this strip.
+function onWheelWhileSorting(e: WheelEvent) {
   const host = listRef.value;
-  if (!host) return false;
-  if (isHorizontal.value) return host.scrollWidth > host.clientWidth + 1;
-  return host.scrollHeight > host.clientHeight + 1;
-};
-
-const normalizeWheelDelta = (e: WheelEvent, value: number) => {
-  if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) return value * 40;
-  if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) return value * window.innerHeight;
-  return value;
-};
-
-const clampWheelStep = (value: number, max = MAX_WHEEL_STEP) => {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(-max, Math.min(max, value));
-};
-
-const getDominantWheelDelta = (e: WheelEvent) => {
-  const dx = normalizeWheelDelta(e, e.deltaX);
-  const dy = normalizeWheelDelta(e, e.deltaY);
-  return Math.abs(dx) > Math.abs(dy) ? dx : dy;
-};
-
-const scrollSidebarByWheel = (e: WheelEvent) => {
-  const host = listRef.value;
-  if (!host || !isHorizontal.value || !canScrollSidebarList()) return false;
-
-  const delta = clampWheelStep(getDominantWheelDelta(e) * HORIZONTAL_WHEEL_SPEED);
-  if (!delta) return false;
-
+  if (!host || e.ctrlKey || e.metaKey) return;
   if (e.cancelable) e.preventDefault();
   e.stopPropagation();
-  host.scrollLeft += delta;
-  return true;
-};
+  const delta = isHorizontal.value && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  const scale = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 32 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? 240 : 1;
+  const step = Math.max(-240, Math.min(240, delta * scale));
+  if (isHorizontal.value) host.scrollLeft += step;
+  else host.scrollTop += step;
+}
 
-const onSidebarListWheel = (e: WheelEvent) => {
-  scrollSidebarByWheel(e);
-};
-
-const onWheelWhileSorting = (e: WheelEvent) => {
-  if (!isGroupSorting.value) return;
-  const host = listRef.value;
-  if (!host) return;
-  if (e.cancelable) e.preventDefault();
-  e.stopPropagation();
-  if (isHorizontal.value) {
-    host.scrollLeft += clampWheelStep(getDominantWheelDelta(e) * SORTING_WHEEL_SPEED);
-  } else {
-    host.scrollTop += clampWheelStep(normalizeWheelDelta(e, e.deltaY) * SORTING_WHEEL_SPEED);
-  }
-};
-
-const bindSortingWheel = () => {
-  window.addEventListener('wheel', onWheelWhileSorting, {capture: true, passive: false});
-};
-
-const unbindSortingWheel = () => {
-  window.removeEventListener('wheel', onWheelWhileSorting as any, true);
-};
-
-const onGroupSortStart = () => {
-  isGroupSorting.value = true;
+function onGroupSortStart() {
   ui.setGroupSorting(true);
-  bindSortingWheel();
-};
-
-const onGroupSortEnd = () => {
-  isGroupSorting.value = false;
+  window.addEventListener('wheel', onWheelWhileSorting, {capture: true, passive: false});
+}
+function resetSorting() {
   ui.setGroupSorting(false);
-  unbindSortingWheel();
-  store.saveConfig();
-};
-
-let pointerDrag:
-    | { id: number; startX: number; startY: number; scrollLeft: number; moved: boolean }
-    | null = null;
-let suppressClickUntil = 0;
-
-const onSidebarPointerDown = (e: PointerEvent) => {
-  const host = listRef.value;
-  if (!host || !isHorizontal.value || !canScrollSidebarList()) return;
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
-
-  pointerDrag = {
-    id: e.pointerId,
-    startX: e.clientX,
-    startY: e.clientY,
-    scrollLeft: host.scrollLeft,
-    moved: false,
-  };
-  host.setPointerCapture?.(e.pointerId);
-};
-
-const onSidebarPointerMove = (e: PointerEvent) => {
-  const host = listRef.value;
-  if (!host || !pointerDrag || e.pointerId !== pointerDrag.id) return;
-
-  const dx = e.clientX - pointerDrag.startX;
-  const dy = e.clientY - pointerDrag.startY;
-  if (Math.abs(dx) > 4 && Math.abs(dx) > Math.abs(dy)) {
-    pointerDrag.moved = true;
-    if (e.cancelable) e.preventDefault();
-    host.scrollLeft = pointerDrag.scrollLeft - dx;
-  }
-};
-
-const onSidebarPointerEnd = (e: PointerEvent) => {
-  const host = listRef.value;
-  if (host && pointerDrag && e.pointerId === pointerDrag.id) {
-    host.releasePointerCapture?.(e.pointerId);
-    if (pointerDrag.moved) suppressClickUntil = performance.now() + 240;
-  }
-  pointerDrag = null;
-};
-
-const onSidebarClickCapture = (e: MouseEvent) => {
-  if (performance.now() > suppressClickUntil) return;
-  e.preventDefault();
-  e.stopPropagation();
-};
-
+  window.removeEventListener('wheel', onWheelWhileSorting, true);
+}
+function onGroupSortEnd() {
+  resetSorting();
+  scrollActiveGroupIntoView(props.activeGroupId, false);
+  void store.saveConfig();
+}
 onBeforeUnmount(() => {
   if (activeScrollRaf != null) cancelAnimationFrame(activeScrollRaf);
-  activeScrollRaf = null;
-  ui.setGroupSorting(false);
-  unbindSortingWheel();
-  pointerDrag = null;
-  suppressClickUntil = 0;
+  resetSorting();
 });
 </script>
 
 <template>
-  <div
-      v-if="shouldRenderSidebar"
-      :class="containerClass"
-  >
-    <transition :name="transitionName">
-      <aside
-          :class="[
-            railLayoutClass,
-            railClass,
-            { 'is-breathing': !!store.config.theme.breathingLight },
-            { 'effect-neon': !!store.config.theme.neonGlow }
-          ]"
-          :data-side="sidebarPos"
-          :style="railStyle"
-          role="navigation"
-          aria-label="分组导航"
-      >
-        <div v-if="!isHorizontal" :class="brandBlockClass">
-          <div
-              class="w-10 h-10 rounded-xl flex items-center justify-center ring-1 transition-transform hover:scale-110 sidebar-brand">
-            <BrandLogo aria-hidden="true"/>
-          </div>
+  <div v-if="shouldRenderSidebar" class="rail-anchor" :class="[sidebarPos, {retract: !isHorizontal && theme.sidebarAutoHide && !editing && !ui.dragState.isDragging && !ui.isGroupSorting, symbols: !isHorizontal && theme.sidebarIconsOnly}]">
+    <aside class="sidebar-rail" :class="{modern, sorting: ui.isGroupSorting, horizontal: isHorizontal, breathing: theme.breathingLight, neon: theme.neonGlow}"
+           :data-side="sidebarPos" :style="railStyle" role="navigation" aria-label="分组导航"
+           data-group-strip data-wheel-boundary-switch="true" :data-wheel-lock="editing || undefined">
+      <div v-if="showBrand" class="brand" :title="title">
+        <BrandLogo v-if="logoUrl" aria-hidden="true"/>
+        <span v-if="title">{{ title }}</span>
+      </div>
 
-          <transition name="fade">
-            <span
-                v-if="store.config.theme.showLogoText"
-                class="text-[10px] font-bold tracking-widest uppercase truncate max-w-[90%] px-1 select-none sidebar-title"
-            >
-              {{ store.config.theme.customLogoText || 'VOID' }}
-            </span>
-          </transition>
-        </div>
+      <div ref="listRef" class="group-list" aria-label="分组列表">
+        <VueDraggable v-model="store.config.layout" :animation="180" class="groups"
+                      handle=".group-sort-handle" ghost-class="group-ghost" drag-class="group-drag"
+                      :delay-on-touch-only="true" :delay="220" :disabled="ui.dragState.isDragging || (modern && !editing)"
+                      @start="onGroupSortStart" @end="onGroupSortEnd">
+          <SidebarGroupButton
+              v-for="group in store.config.layout" :key="group.id" :group="group"
+              class="group-sort-handle sidebar-group-btn"
+              :active="activeGroupId === group.id"
+              :showDropHint="ui.dragState.isDragging && activeGroupId !== group.id"
+              :horizontal="isHorizontal"
+              :onSelect="id => emit('update:activeGroupId', id)"
+              :onContextMenu="handleGroupContextMenu"
+              :onDragEnter="handleDragEnter" :onDragLeave="handleDragLeave" :onDrop="handleDrop"/>
+        </VueDraggable>
+      </div>
 
-        <div :class="isHorizontal ? 'w-full h-full min-w-0 flex items-center overflow-visible' : 'flex-1 w-full flex flex-col overflow-hidden'">
-          <div v-if="!isHorizontal" class="px-0 py-3 text-center">
-            <span class="text-[10px] font-bold uppercase tracking-widest sidebar-muted">分组</span>
-          </div>
-
-          <div
-              ref="listRef"
-              data-wheel-allow="true"
-              data-sidebar-list="1"
-              :class="listShellClass"
-              :style="listShellStyle"
-              aria-label="分组列表"
-              @wheel="onSidebarListWheel"
-              @pointerdown="onSidebarPointerDown"
-              @pointermove="onSidebarPointerMove"
-              @pointerup="onSidebarPointerEnd"
-              @pointercancel="onSidebarPointerEnd"
-              @click.capture="onSidebarClickCapture"
-          >
-            <VueDraggable
-                v-model="store.config.layout"
-                :animation="180"
-                handle=".group-sort-handle"
-                ghost-class="group-ghost"
-                chosen-class="group-chosen"
-                drag-class="group-drag"
-                :class="draggableClass"
-                :disabled="!!ui.dragState?.isDragging"
-                @start="onGroupSortStart"
-                @end="onGroupSortEnd"
-            >
-              <SidebarGroupButton
-                  v-for="group in store.config.layout"
-                  :key="group.id"
-                  :data-group-id="group.id"
-                  :class="[
-                  'group-sort-handle',
-                  'sidebar-group-btn',
-                  { 'is-active': props.activeGroupId === group.id }
-                ]"
-                  :group="group"
-                  :active="props.activeGroupId === group.id"
-                  :isDragging="!!ui.dragState?.isDragging"
-                  :showDropHint="shouldShowDropHint(group.id)"
-                  :breathingLight="!!store.config.theme.breathingLight"
-                  :orientation="sidebarOrientation"
-                  :onSelect="(id) => emit('update:activeGroupId', id)"
-                  :onContextMenu="handleGroupContextMenu"
-                  :onDragEnter="handleDragEnter"
-                  :onDragLeave="handleDragLeave"
-                  :onDrop="handleDrop"
-              />
-            </VueDraggable>
-
-            <button
-                type="button"
-                @click="emit('openGroupDialog')"
-                :class="addButtonClass"
-                aria-label="新建分组"
-                title="新建分组"
-            >
-              <PhPlus size="18" weight="bold" class="group-hover:scale-110 transition-transform" aria-hidden="true"/>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="!isHorizontal" :class="footerClass">
-          <button
-              type="button"
-              @click="emit('openSettings')"
-              class="p-2.5 rounded-full transition-all active:scale-95 sidebar-icon-btn"
-              aria-label="打开设置"
-              title="系统设置"
-          >
-            <PhGear :size="20" weight="fill" aria-hidden="true"/>
-          </button>
-        </div>
-      </aside>
-    </transition>
-
-    <transition name="slide-up">
-      <slot name="mobile-nav"></slot>
-    </transition>
+      <GroupPicker v-if="!isHorizontal" :active="activeGroupId" :position="sidebarPos"
+                   :overflow="rail.overflow" @select="emit('update:activeGroupId', $event)"/>
+      <button v-if="rail.add" class="rail-tool add-group"
+              type="button" @click="emit('openGroupDialog')" aria-label="新建分组" title="新建分组">
+        <PhPlus :size="21" aria-hidden="true"/>
+      </button>
+      <button v-if="!modern" class="rail-tool settings"
+              type="button" @click="emit('openSettings')" aria-label="打开设置" title="系统设置">
+        <PhGear :size="21" aria-hidden="true"/>
+      </button>
+    </aside>
   </div>
 </template>
 
 <style scoped>
-.group-ghost {
-  opacity: 0.3;
-  transform: scale(0.95);
-  filter: grayscale(1);
+.rail-anchor {
+  position: fixed;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
 }
+.left, .right {inset-block: 0}
+.left {left: 0}
+.right {right: 0}
+.top, .bottom {inset-inline: 24px}
+.top {top: 12px}
+.bottom {bottom: 12px}
 
-.group-chosen {
-  opacity: 1;
-  transform: scale(1.02);
+.sidebar-rail[data-side] {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: var(--rail-width);
+  max-height: 100%;
+  padding: var(--rail-top) 4px var(--rail-bottom);
+  overflow: hidden;
+  height: 100%;
+  --ink: var(--home-ink, var(--sidebar-text));
+  --surface: var(--home-panel, rgba(var(--sidebar-surface-rgb), 1));
+  color: color-mix(in srgb, var(--ink) 84%, transparent);
+  background: color-mix(in srgb, var(--surface) calc(100% * var(--rail-alpha)), transparent);
+  border: 0;
+  backdrop-filter: blur(var(--sidebar-blur)) saturate(var(--sidebar-saturate));
+  -webkit-backdrop-filter: blur(var(--sidebar-blur)) saturate(var(--sidebar-saturate));
+  transition: background-color .16s, border-color .16s, box-shadow .16s;
 }
-
-.group-drag {
-  cursor: grabbing;
-}
-
-.sidebar-rail {
-  position: relative;
-  isolation: isolate;
-
-  background: rgba(var(--sidebar-surface-rgb), var(--sidebar-alpha));
+.sidebar-rail.horizontal {
+  background: rgba(var(--sidebar-surface-rgb), var(--sidebar-control-alpha));
   border: 1px solid var(--sidebar-border);
-  box-shadow: var(--sidebar-shadow);
-  color: var(--sidebar-text);
-
-  backdrop-filter: blur(var(--sidebar-blur)) saturate(var(--sidebar-saturate, 120%));
-  -webkit-backdrop-filter: blur(var(--sidebar-blur)) saturate(var(--sidebar-saturate, 120%));
-
-  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: 0 6px 30px rgb(14 25 44 / 9%), 0 1px 4px rgb(14 25 44 / 4%);
+  width: max-content;
+  max-width: min(1180px, 100%);
+  height: 56px;
+  padding: 5px 6px;
+  flex-direction: row;
+  border-radius: 18px;
 }
-
-.sidebar-rail--horizontal {
-  width: min(var(--sidebar-horizontal-max-width, 960px), calc(100vw - 48px));
+.brand {
+  position: absolute;
+  inset: 10px 4px auto;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 3px;
+}
+.brand :deep(.brand-logo) {width: 30px; height: 30px; border-radius: 9px}
+.brand span {
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 14px;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 600;
+}
+.group-list {
+  flex: 0 1 auto;
   min-width: 0;
-  transform-origin: center;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
 }
-
-@media (min-width: 1600px) {
-  .sidebar-rail--horizontal {
-    width: min(var(--sidebar-horizontal-max-width, 1680px), calc(100vw - 96px));
-  }
+.group-list::-webkit-scrollbar {display: none}
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
-
-.sidebar-rail.effect-neon {
-  border-color: var(--accent-color) !important;
-
-  box-shadow: 0 0 10px var(--accent-color),
-  inset 0 0 5px rgba(255, 255, 255, 0.1) !important;
-
-  z-index: 50;
+.sidebar-rail:not(.horizontal) .group-list {max-height: var(--rail-height)}
+.sidebar-rail:not(.horizontal,.sorting) .group-list {scroll-snap-type: y mandatory}
+.sidebar-rail:not(.horizontal) .sidebar-group-btn {scroll-snap-align: start}
+.horizontal .group-list {width: auto; overflow: auto hidden}
+.horizontal .groups {flex-direction: row; gap: 4px; width: max-content}
+.rail-tool {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: min(100%, 40px);
+  height: var(--rail-action);
+  border-radius: 12px;
+  color: inherit;
+  transition: color .16s, background-color .16s;
 }
-
-.sidebar-rail.effect-neon[data-side='left'] {
-  border-left: none !important;
-}
-
-.sidebar-rail.effect-neon[data-side='right'] {
-  border-right: none !important;
-}
-
-.sidebar-rail.effect-neon[data-side='top'],
-.sidebar-rail.effect-neon[data-side='bottom'] {
-  border-color: var(--accent-color) !important;
-}
-
-
-.sidebar-rail:hover {
-  background: rgba(var(--sidebar-surface-rgb), var(--sidebar-alpha));
-}
-
-.sidebar-divider {
-  border-color: var(--sidebar-divider) !important;
-}
-
-.sidebar-muted {
-  color: var(--sidebar-muted) !important;
-}
-
-.sidebar-title {
-  color: var(--sidebar-text);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.10);
-}
-
-.sidebar-brand {
-  color: var(--sidebar-text);
-  background: rgba(255, 255, 255, 0.10);
-  border: 1px solid var(--sidebar-border);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
-  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
-}
-
-.sidebar-brand:hover {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-html.light .sidebar-brand {
-  background: rgba(0, 0, 0, 0.04);
-}
-
-html.light .sidebar-brand:hover {
-  background: rgba(0, 0, 0, 0.06);
-}
-
-.sidebar-footer {
-  background: var(--sidebar-footer);
-  border-top: 1px solid var(--sidebar-divider);
-}
-
-.sidebar-footer--horizontal {
-  border-top: none;
-  border-left: 1px solid var(--sidebar-divider);
-  background: transparent;
-}
-
-.sidebar-icon-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid var(--sidebar-border);
-  color: var(--sidebar-text);
-  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.sidebar-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: var(--sidebar-border);
-  box-shadow: none;
-}
-
-html.light .sidebar-icon-btn {
-  background: rgba(0, 0, 0, 0.04);
-}
-
-html.light .sidebar-icon-btn:hover {
-  background: rgba(0, 0, 0, 0.06);
-}
-
-.sidebar-rail::after {
+.rail-tool:hover {background: var(--home-hover,var(--sidebar-active)); color:var(--ink)}
+.rail-tool:focus-visible {outline: 2px solid currentColor; outline-offset: -2px}
+.add-group {margin-block: var(--rail-gap) 0}
+.settings {margin-top: auto}
+.horizontal .rail-tool {margin: 0 0 0 2px; height: 40px; width: 38px}
+.horizontal .add-group {margin-left: 8px; position: relative}
+.horizontal .add-group::before {
   content: '';
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
+  left: -5px;
+  width: 1px;
+  height: 22px;
+  background: var(--sidebar-divider);
 }
+.group-ghost {opacity: .32}
+.group-drag {cursor: grabbing}
 
-.sidebar-rail.is-breathing[data-side='left'] {
-  animation: rail-border-breath-left var(--sidebar-breath-duration, 3s) ease-in-out infinite;
+.sidebar-rail.neon {border-color: var(--accent-color); box-shadow: 0 0 12px rgba(var(--accent-color-rgb), .5)}
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-rail.breathing {animation: rail-glow var(--sidebar-breath-duration, 3s) ease-in-out infinite}
 }
-
-.sidebar-rail.is-breathing[data-side='right'] {
-  animation: rail-border-breath-right var(--sidebar-breath-duration, 3s) ease-in-out infinite;
+@keyframes rail-glow {
+  50% {border-color: rgba(var(--accent-color-rgb), .75); box-shadow: 0 0 14px rgba(var(--accent-color-rgb), .2)}
 }
-
-.sidebar-rail.is-breathing[data-side='top'] {
-  animation: rail-border-breath-top var(--sidebar-breath-duration, 3s) ease-in-out infinite;
+.symbols :deep(.group-button .title), .symbols :deep(.all span) {display:none}
+.symbols :deep(.count) {
+  right: -6px;
+  top: -7px;
+  font-size: 8px;
+  padding-inline: 2px;
+  line-height: 13px;
+  min-width: 13px;
 }
-
-.sidebar-rail.is-breathing[data-side='bottom'] {
-  animation: rail-border-breath-bottom var(--sidebar-breath-duration, 3s) ease-in-out infinite;
-}
-
-.sidebar-rail.is-breathing::after {
-  opacity: 1;
-  animation: rail-innerline-breath var(--sidebar-breath-duration, 3s) ease-in-out infinite;
-}
-
-@keyframes rail-border-breath-left {
-  0%, 100% {
-    border-right-color: rgba(var(--accent-color-rgb), 0.30);
+@media (hover:hover) and (pointer:fine) {
+  .retract {pointer-events:auto; width:10px; justify-content:flex-start}
+  .retract.right {justify-content:flex-end}
+  .retract .sidebar-rail {flex:none; transition:transform .18s, opacity .18s}
+  .retract:not(:hover,:focus-within,:has(dialog[open])) .sidebar-rail {
+    transform:translateX(calc(-100% + 4px)); opacity:.28;
   }
-  50% {
-    border-right-color: rgba(var(--accent-color-rgb), 0.85);
-  }
+  .retract.right:not(:hover,:focus-within,:has(dialog[open])) .sidebar-rail {transform:translateX(calc(100% - 4px))}
 }
-
-@keyframes rail-border-breath-right {
-  0%, 100% {
-    border-left-color: rgba(var(--accent-color-rgb), 0.30);
-  }
-  50% {
-    border-left-color: rgba(var(--accent-color-rgb), 0.85);
-  }
-}
-
-@keyframes rail-border-breath-top {
-  0%, 100% {
-    border-bottom-color: rgba(var(--accent-color-rgb), 0.30);
-  }
-  50% {
-    border-bottom-color: rgba(var(--accent-color-rgb), 0.85);
-  }
-}
-
-@keyframes rail-border-breath-bottom {
-  0%, 100% {
-    border-top-color: rgba(var(--accent-color-rgb), 0.30);
-  }
-  50% {
-    border-top-color: rgba(var(--accent-color-rgb), 0.85);
-  }
-}
-
-@keyframes rail-innerline-breath {
-  0%, 100% {
-    box-shadow: inset 0 0 0 1px rgba(var(--accent-color-rgb), 0.10),
-    inset 0 0 10px rgba(var(--accent-color-rgb), 0.06);
-  }
-  50% {
-    box-shadow: inset 0 0 0 1px rgba(var(--accent-color-rgb), 0.28),
-    inset 0 0 14px rgba(var(--accent-color-rgb), 0.16);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sidebar-rail.is-breathing {
-    animation: none !important;
-  }
-
-  .sidebar-rail.is-breathing::after {
-    animation: none !important;
-    opacity: 0.6;
-  }
-}
-
-:deep(.sidebar-group-btn) {
-  background: transparent !important;
-  border: 1px solid transparent !important;
-  border-radius: 16px !important;
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
-}
-
-:deep(.sidebar-group-btn:hover) {
-  background: rgba(255, 255, 255, 0.10) !important;
-  border-color: transparent !important;
-  transform: translateY(-1px);
-}
-
-.sidebar-rail--horizontal[data-side='top'] :deep(.sidebar-group-btn:hover) {
-  transform: translateY(2px) scale(1.08) !important;
-}
-
-.sidebar-rail--horizontal[data-side='bottom'] :deep(.sidebar-group-btn:hover) {
-  transform: translateY(-2px) scale(1.08) !important;
-}
-
-html.light :deep(.sidebar-group-btn:hover) {
-  background: rgba(0, 0, 0, 0.04) !important;
-}
-
-:deep(.sidebar-group-btn.is-active) {
-  position: relative !important;
-  background: rgba(255, 255, 255, 0.22) !important;
-  border-color: transparent !important;
-  transform: translateY(-1px) !important;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.14),
-  0 0 0 1px rgba(0, 0, 0, 0.06) inset !important;
-}
-
-.sidebar-rail--horizontal[data-side='top'] :deep(.sidebar-group-btn.is-active) {
-  transform: translateY(1px) scale(1.04) !important;
-}
-
-.sidebar-rail--horizontal[data-side='bottom'] :deep(.sidebar-group-btn.is-active) {
-  transform: translateY(-1px) scale(1.04) !important;
-}
-
-.sidebar-rail--horizontal[data-side='top'] :deep(.sidebar-group-btn.is-active:hover) {
-  transform: translateY(2px) scale(1.08) !important;
-}
-
-.sidebar-rail--horizontal[data-side='bottom'] :deep(.sidebar-group-btn.is-active:hover) {
-  transform: translateY(-2px) scale(1.08) !important;
-}
-
-html.light :deep(.sidebar-group-btn.is-active) {
-  background: rgba(0, 0, 0, 0.06) !important;
-  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.08),
-  0 0 0 1px rgba(255, 255, 255, 0.55) inset !important;
-}
-
-:deep(.sidebar-group-btn.is-active)::before {
-  content: none !important;
-}
-
-:deep(.sidebar-group-btn.is-active span),
-:deep(.sidebar-group-btn.is-active .group-title) {
-  opacity: 1 !important;
-  font-weight: 800 !important;
-}
-
-:deep(.sidebar-group-btn:focus-visible) {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.10);
-}
-
-html.light :deep(.sidebar-group-btn:focus-visible) {
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.08);
-}
-
-.sidebar-add-btn {
-  border: 1px dashed var(--sidebar-border);
-  color: var(--sidebar-muted);
-  background: transparent;
-  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-
-.sidebar-add-btn:hover {
-  border-color: var(--sidebar-border);
-  color: var(--sidebar-text);
-  background: rgba(255, 255, 255, 0.08);
-}
-
-html.light .sidebar-add-btn:hover {
-  background: rgba(0, 0, 0, 0.04);
-}
-
-.slide-fade-enter-active,
-.slide-fade-leave-active {
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.slide-fade-enter-from,
-.slide-fade-leave-to {
-  transform: translateX(-20px);
-  opacity: 0;
-}
-
-.slide-fade-right-enter-active,
-.slide-fade-right-leave-active {
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.slide-fade-right-enter-from,
-.slide-fade-right-leave-to {
-  transform: translateX(20px);
-  opacity: 0;
-}
-
-.slide-fade-top-enter-active,
-.slide-fade-top-leave-active {
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.slide-fade-top-enter-from,
-.slide-fade-top-leave-to {
-  transform: translateY(-18px);
-  opacity: 0;
-}
-
-.slide-fade-bottom-enter-active,
-.slide-fade-bottom-leave-active {
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.slide-fade-bottom-enter-from,
-.slide-fade-bottom-leave-to {
-  transform: translateY(18px);
-  opacity: 0;
-}
-
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.3s ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
+@media (prefers-reduced-motion:reduce) {.retract .sidebar-rail {transition:none}}
+@media (max-height: 319px) {
+  .brand {display: none}
 }
 </style>

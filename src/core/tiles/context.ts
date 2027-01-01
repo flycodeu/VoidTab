@@ -1,6 +1,8 @@
 import {computed, inject, provide, type ComputedRef, type InjectionKey} from 'vue';
 import type {GridPlacement, TileRuntimeContext, TileSizeContext} from './contracts.ts';
 
+export const configureCardKey: InjectionKey<(id: string) => void> = Symbol('configureCard');
+
 export type TileRuntimeContextRef = ComputedRef<TileRuntimeContext>;
 
 export const tileRuntimeContextKey: InjectionKey<TileRuntimeContextRef> = Symbol('VoidTabTileRuntimeContext');

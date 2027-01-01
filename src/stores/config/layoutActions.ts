@@ -1,3 +1,4 @@
+import {appendDesktopTile} from '../../core/tiles/mixedGrid';
 import type {Ref} from 'vue';
 import type {ConfigV6} from '../../core/config/types';
 import type {TileInstance, TileSize} from '../../core/tiles/contracts.ts';
@@ -134,8 +135,9 @@ export const createLayoutActions = (
             }},
         });
 
-        getWorkspaceTiles(group).push(newWidget);
+        appendDesktopTile(group, newWidget);
         void saveConfig();
+        return newWidget;
     };
 
     return {

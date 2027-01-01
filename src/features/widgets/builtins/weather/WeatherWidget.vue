@@ -1,18 +1,32 @@
 <script setup lang="ts">
-import {ref, onMounted, computed, defineAsyncComponent} from "vue";
+import {ref, onMounted, onBeforeUnmount, computed, defineAsyncComponent, watch} from "vue";
 import type {SiteItem} from "../../../../core/config/types.ts";
 import {
   PhCloudSun, PhSun, PhCloud, PhCloudRain, PhSnowflake, PhLightning, PhMapPin, PhSpinner,
 } from "@phosphor-icons/vue";
 //  1. 引入统一存储
+import type {WeatherCache} from '../../../../core/config/types-temp';
 import {tempStorage} from '../../../../core/storage/tempStorage';
 import {fetchJsonWithRetry} from '../../../../shared/utils/network';
 import {useToast} from '../../../../shared/composables/useToast';
 import {useDeferredWidgetLoad} from '../../../../shared/composables/useDeferredWidgetLoad';
-import {useTileSizeContext} from '../../../../core/tiles/context.ts';
+import {useConfigStore} from '../../../../stores/useConfigStore';
+import {useEscapeClose} from '../../../../shared/composables/useEscapeClose';
+import {useFocusTrap} from '../../../../shared/composables/useFocusTrap';
+import {locationKey, readWeatherCity, type WeatherCity} from './weatherCity';
+import {useTileRuntimeContext, useTileSizeContext} from '../../../../core/tiles/context.ts';
 
 const WeatherDetailModal = defineAsyncComponent(() => import("./WeatherDetailModal.vue"));
-const props = defineProps<{ item: SiteItem }>();
+const WeatherLocationPicker = defineAsyncComponent(() => import('./WeatherLocationPicker.vue'));
+const props = defineProps<{item: SiteItem; isEditMode?: boolean}>();
+const store = useConfigStore();
+const context = useTileRuntimeContext();
+const selectedCity = computed(() => readWeatherCity(context?.value.settings.weatherCity));
+const cityKey = computed(() => locationKey(selectedCity.value));
+const pickingCity = ref(false);
+const pickerDialog = ref<HTMLElement | null>(null);
+useEscapeClose(pickingCity, () => { pickingCity.value = false; });
+useFocusTrap(pickerDialog, pickingCity);
 const toast = useToast();
 const tileSize = useTileSizeContext(() => ({w: Number(props.item?.w || 2), h: Number(props.item?.h || 2)}));
 
@@ -83,14 +97,19 @@ async function reverseGeocode(lat: number, lon: number, fallbackCity?: string) {
   return "未知位置";
 }
 
-const readWeatherCache = () => {
-  const cache = tempStorage.get('weather');
-  return cache && tempStorage.isValid(cache.ts, CACHE_TIME) ? cache : null;
-};
+const readWeatherCache = () => cityKey.value === 'auto'
+    ? tempStorage.get('weather') : tempStorage.get('weatherCities')?.[cityKey.value];
+
+function saveWeatherCache(key: string, cache: WeatherCache) {
+  if (key === 'auto') return tempStorage.set('weather', cache);
+  const cities = {...tempStorage.get('weatherCities'), [key]: cache};
+  const recent = Object.entries(cities).sort((a, b) => b[1].ts - a[1].ts).slice(0, 10);
+  tempStorage.set('weatherCities', Object.fromEntries(recent));
+}
 
 const restoreCachedWeather = () => {
   const cache = readWeatherCache();
-  if (!cache?.data) return false;
+  if (!cache?.data || !tempStorage.isValid(cache.ts, CACHE_TIME)) return false;
   weatherData.value = cache.data;
   locationName.value = cache.city || "未知位置";
   isLoading.value = false;
@@ -125,12 +144,18 @@ const isGeolocationError = (value: unknown) => {
       && 'message' in value;
 };
 
+let requestId = 0;
+let started = false;
 const fetchData = async () => {
+  started = true;
+  const id = ++requestId;
+  const city = selectedCity.value;
+  const key = cityKey.value;
   isLoading.value = true;
 
   //  2. 优先尝试从统一缓存读取 (即使定位还没完成，先显示上次缓存的位置)
-  const cache = tempStorage.get('weather');
-  if (cache && tempStorage.isValid(cache.ts, CACHE_TIME)) {
+  const cache = readWeatherCache();
+  if (cache?.data && tempStorage.isValid(cache.ts, CACHE_TIME)) {
     weatherData.value = cache.data;
     locationName.value = cache.city || "未知位置";
     isLoading.value = false;
@@ -139,7 +164,8 @@ const fetchData = async () => {
   }
 
   try {
-    const {latitude: lat, longitude: lon} = await getCurrentCoords();
+    const {latitude: lat, longitude: lon} = city || await getCurrentCoords();
+    if (id !== requestId) return;
     const cachedWeather = cache?.data;
     const results = await Promise.allSettled([
       fetchJson(
@@ -159,7 +185,7 @@ const fetchData = async () => {
           10000,
           'weather.airQuality',
           () => cachedWeather ? {
-            current: {us_aqi: cachedWeather.aqi ?? 50},
+            current: {us_aqi: cachedWeather.aqi ?? null},
             __fallback: true,
           } : undefined,
           'weather.cache.airQuality'
@@ -169,9 +195,13 @@ const fetchData = async () => {
     const wJson = results[0].status === "fulfilled" ? results[0].value : null;
     const airJson = results[1].status === "fulfilled" ? results[1].value : null;
 
-    if (!wJson?.current) throw new Error("weather api failed");
+    if (id !== requestId) return;
+    if (!wJson?.current || !wJson.daily?.temperature_2m_max?.length || !wJson.daily?.temperature_2m_min?.length) {
+      throw new Error("weather api failed");
+    }
 
-    const cityName = await reverseGeocode(lat, lon, cache?.city);
+    const cityName = city?.name || await reverseGeocode(lat, lon, cache?.city);
+    if (id !== requestId) return;
     locationName.value = cityName;
 
     const info = getWInfo(wJson.current.weather_code);
@@ -179,35 +209,60 @@ const fetchData = async () => {
       current: {...wJson.current, weatherDesc: info.label},
       daily: wJson.daily,
       hourly: wJson.hourly,
-      aqi: airJson?.current?.us_aqi ?? 50,
+      aqi: airJson?.current?.us_aqi ?? null,
     };
 
     weatherData.value = payload;
 
     //  3. 写入统一缓存
     const usedFallbackData = Boolean(wJson.__fallback || airJson?.__fallback);
-    if (!usedFallbackData) tempStorage.set('weather', {
+    if (!usedFallbackData) saveWeatherCache(key, {
       data: payload,
       city: cityName,
       ts: Date.now()
     });
 
   } catch (err) {
+    if (id !== requestId) return;
     if (cache?.data) {
       weatherData.value = cache.data;
       locationName.value = cache.city || "离线缓存";
       toast.warning('天气更新失败，已使用离线缓存');
     } else if (isGeolocationError(err)) {
       locationName.value = "定位失败";
-      toast.warning('定位不可用，暂时无法加载本地天气');
+      toast.warning('无法自动定位，请点击天气卡片选择城市');
     } else {
       locationName.value = "网络错误";
       toast.error('天气数据加载失败，请稍后重试');
     }
   } finally {
-    isLoading.value = false;
+    if (id === requestId) isLoading.value = false;
   }
 };
+
+onBeforeUnmount(() => { requestId++; });
+watch(cityKey, () => {
+  weatherData.value = null;
+  showModal.value = false;
+  locationName.value = selectedCity.value?.name || '定位中…';
+  if (started) void fetchData();
+  else restoreCachedWeather();
+});
+
+function selectCity(city: WeatherCity | null) {
+  const settings = {...context?.value.settings, weatherCity: city};
+  if (!store.updateComponentTileSettings(props.item.id, settings).success) {
+    toast.error('位置保存失败，请重新打开天气卡片。');
+    return;
+  }
+  pickingCity.value = false;
+  if (locationKey(city) === cityKey.value && started && !isLoading.value && !weatherData.value) void fetchData();
+}
+
+function changeCity() {
+  showModal.value = false;
+  pickingCity.value = true;
+}
 
 onMounted(() => {
   restoreCachedWeather();
@@ -259,18 +314,28 @@ const textShadowStyle = {
 };
 
 const onClickCard = () => {
+  if (props.isEditMode) return;
   if (weatherData.value) showModal.value = true;
+  else changeCity();
 };
 </script>
 
 <template>
-  <div ref="rootEl" class="w-full h-full relative cursor-pointer min-w-0 min-h-0" @click.stop="onClickCard">
+  <div ref="rootEl" class="w-full h-full relative cursor-pointer min-w-0 min-h-0"
+       role="button" :tabindex="isEditMode ? -1 : 0" aria-label="查看天气或切换城市"
+       @click.stop="onClickCard" @keydown.enter.self.prevent="onClickCard" @keydown.space.self.prevent="onClickCard">
     <div
         class="weather-card w-full h-full rounded-[18px] overflow-hidden flex flex-col relative text-white transition-all select-none min-w-0 min-h-0"
         :class="[isLoading ? 'bg-gray-200' : layout.bgClass]"
     >
       <div v-if="isLoading" class="absolute inset-0 flex items-center justify-center text-gray-400">
         <PhSpinner class="animate-spin" size="24"/>
+      </div>
+
+      <div v-else-if="!weatherData" class="weather-error">
+        <PhMapPin :size="20" weight="duotone"/>
+        <strong v-if="layout.variant !== 'mini'">{{ locationName }}</strong>
+        <span>选择城市</span>
       </div>
 
       <template v-else>
@@ -316,7 +381,7 @@ const onClickCard = () => {
               <span class="truncate">{{ locationName }}</span>
             </div>
             <div
-                v-if="layout.showAqi"
+                v-if="layout.showAqi && weatherData.aqi != null"
                 class="text-[10px] bg-white/20 px-1.5 py-0.5 rounded backdrop-blur-md shrink-0"
             >
               AQI {{ weatherData.aqi }}
@@ -378,7 +443,7 @@ const onClickCard = () => {
               <span class="truncate">{{ locationName }}</span>
             </div>
             <div
-                v-if="layout.showAqi"
+                v-if="layout.showAqi && weatherData.aqi != null"
                 class="text-[10px] bg-white/20 px-1.5 py-0.5 rounded backdrop-blur-md shrink-0"
             >
               AQI {{ weatherData.aqi }}
@@ -410,7 +475,7 @@ const onClickCard = () => {
               <span class="truncate">{{ locationName }}</span>
             </div>
             <div
-                v-if="layout.showAqi"
+                v-if="layout.showAqi && weatherData.aqi != null"
                 class="text-[10px] bg-white/20 px-1.5 py-0.5 rounded backdrop-blur-md shrink-0"
             >
               AQI {{ weatherData.aqi }}
@@ -443,17 +508,31 @@ const onClickCard = () => {
 
     <Teleport to="body">
       <WeatherDetailModal
-          v-if="weatherData"
+          v-if="weatherData && showModal"
           :show="showModal"
           :data="weatherData"
           :location="locationName"
           @close="showModal = false"
+          @change-city="changeCity"
       />
+      <div v-if="pickingCity" class="city-mask" data-modal="1" @click.self="pickingCity = false">
+        <section ref="pickerDialog" role="dialog" aria-modal="true" aria-label="选择天气城市" tabindex="-1">
+          <header><strong>选择天气城市</strong><button type="button" @click="pickingCity = false">取消</button></header>
+          <WeatherLocationPicker @select="selectCity"/>
+        </section>
+      </div>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
+.weather-error {display: grid; justify-items: center; align-content: center; gap: 5px; height: 100%; font-size: 12px}
+.weather-error span {text-decoration: underline; text-underline-offset: 3px}
+.city-mask {position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: #041c3042; backdrop-filter: blur(5px)}
+.city-mask section {padding: 20px; border-radius: 22px; width: min(440px, calc(100vw - 28px)); max-height: 86dvh; overflow: auto; background: var(--settings-surface); color: var(--settings-text)}
+.city-mask header {display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px}
+.city-mask button {font-size: 14px; padding: 6px 8px; color: var(--settings-text-secondary)}
+
 /*  硬裁剪 + 隔离绘制层（解决 loaded 后阴影/滤镜溢出） */
 .weather-card {
   clip-path: inset(0 round 18px);

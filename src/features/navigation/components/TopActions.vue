@@ -5,6 +5,7 @@ import {
   PhEyeSlash,
   PhArrowsLeftRight,
   PhPencilSimple,
+  PhGear,
   PhCheck,
   PhRobot,
   PhTerminalWindow
@@ -22,6 +23,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'toggleSidebarPos'): void;
+  (e: 'openSettings'): void;
   (e: 'toggleEdit'): void;
   (e: 'toggleFocus'): void;
   (e: 'toggleAi'): void;
@@ -72,7 +74,12 @@ const breathAnimStyle = computed(() => {
   >
     <div class="top-actions-capsule flex items-center gap-1.5 p-1 rounded-full">
       <template v-if="!isFocusMode">
+        <button v-if="!showSidebar" type="button" class="fab-btn" title="系统设置" aria-label="打开设置"
+                @click="emit('openSettings')">
+          <PhGear size="19" weight="duotone" aria-hidden="true"/>
+        </button>
         <button
+            v-else
             type="button"
             @click="emit('toggleSidebarPos')"
             class="fab-btn fab-btn--desktop-only group"

@@ -10,7 +10,7 @@ export function useVisibleGroups(options: {
     const visibleGroups = computed(() => {
         const groups = options.groups() || [];
 
-        if (options.isEditMode() || options.showAllGroups()) return groups;
+        if (!options.isEditMode() && options.showAllGroups()) return groups;
 
         const active = groups.find((group) => group.id === options.activeGroupId());
 

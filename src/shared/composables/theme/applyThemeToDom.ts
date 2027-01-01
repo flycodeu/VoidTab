@@ -22,7 +22,11 @@ export function applyThemeToDom(theme: any) {
     //  accent vars
     const accent = theme.accent || '#007AFF';
     html.style.setProperty('--accent-color', accent);
-    html.style.setProperty('--accent-color-rgb', hexToRgb(accent));
+    const rgb = hexToRgb(accent);
+    html.style.setProperty('--accent-color-rgb', rgb);
+    const [r, g, b] = rgb.split(',').map(v => Number(v) / 255)
+        .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    html.style.setProperty('--accent-ink', 0.2126*r + 0.7152*g + 0.0722*b > 0.179 ? '#080e12' : '#fff');
 
     //  blur/opacity/wallpaper（你已有变量体系）
     html.style.setProperty('--glass-blur', `${theme.blur ?? 40}px`);

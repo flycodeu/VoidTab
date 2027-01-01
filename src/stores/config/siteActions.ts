@@ -1,5 +1,6 @@
+import {appendDesktopTile} from '../../core/tiles/mixedGrid';
 import type {Ref} from 'vue';
-import type {ConfigV6, SandboxRuntimeLimits, SandboxRuntimePermission, SiteItem} from '../../core/config/types';
+import type {ConfigV6, SandboxRuntimeLimits, SandboxRuntimePermission} from '../../core/config/types';
 import type {
     ComponentTile,
     DeclarativeTileDefinition,
@@ -12,8 +13,7 @@ import type {
     TileStyleOverride,
     Workspace,
 } from '../../core/tiles/contracts.ts';
-import {parseBookmarkContent} from '../../shared/utils/bookmarkImporter';
-import {createBookmarkUrlKey, dedupeImportedBookmarkGroups} from '../../shared/utils/bookmarkImportDedup';
+import {createBookmarkActions} from './bookmarkActions';
 import {clampInt, createTextIconValue, generateColor, MAX_WIDGET_H, MAX_WIDGET_W, normalizeSiteIconType} from './helpers';
 import {exportTileInstance as createTileInstanceExport, importTileInstance} from '../../core/tiles/instanceSharing.ts';
 import {resolveTileDefinition} from '../../core/tiles/registry.ts';
@@ -131,10 +131,7 @@ export const createSiteActions = (
         }
     };
 
-    const addSite = (groupId: string, site: SiteInput) => {
-        const group = findWorkspace(config.value, groupId);
-        if (!group) return;
-
+    const appendSite = (group: Workspace, site: SiteInput) => {
         const now = Date.now();
         const payload = createCanonicalSiteTile({
             id: createUniqueTileId(),
@@ -154,9 +151,19 @@ export const createSiteActions = (
             }},
         });
 
+        if (site.folderId && group.folders?.some(folder => folder.id === site.folderId)) {
+            payload.folderId = site.folderId;
+        }
         group.tiles.push(payload);
+    };
+
+    const addSites = (groupId: string, sites: SiteInput[]) => {
+        const group = findWorkspace(config.value, groupId);
+        if (!group || !sites.length) return;
+        for (const site of sites) appendSite(group, site);
         void saveConfig();
     };
+    const addSite = (groupId: string, site: SiteInput) => addSites(groupId, [site]);
 
     const updateSite = (groupId: string, siteId: string, data: SitePatch) => {
         const group = findWorkspace(config.value, groupId);
@@ -305,9 +312,10 @@ export const createSiteActions = (
     const moveSite = (fromGroupId: string, toGroupId: string, siteId: string) => {
         const fromGroup = findWorkspace(config.value, fromGroupId);
         const toGroup = findWorkspace(config.value, toGroupId);
-        if (fromGroup && toGroup) {
+        if (fromGroup && toGroup && fromGroup !== toGroup) {
             const site = removeCanonicalTile(fromGroup, siteId);
             if (site) {
+                if (isSiteTile(site)) delete site.folderId;
                 toGroup.tiles.push(site);
                 void saveConfig();
             }
@@ -502,7 +510,7 @@ export const createSiteActions = (
 
         try {
             const tile = importTileInstance(raw, {id: createUniqueTileId(), now: Date.now()});
-            group.tiles.push(tile);
+            appendDesktopTile(group, tile);
             void saveConfig();
             return {success: true, tile};
         } catch (error) {
@@ -698,7 +706,7 @@ export const createSiteActions = (
                 mobile: {x: 0, y: 0, w: mobile.w, h: mobile.h},
             },
         });
-        group.tiles.push(tile);
+        appendDesktopTile(group, tile);
         void saveConfig();
         return {success: true, tile};
     };
@@ -844,169 +852,6 @@ export const createSiteActions = (
         return true;
     };
 
-    const importBookmarks = (htmlContent: string) => {
-        const result = parseBookmarkContent(htmlContent);
-        if (result.success && result.groups.length > 0) {
-            const now = Date.now();
-            const deduped = dedupeImportedBookmarkGroups(result.groups, config.value.layout);
-
-            deduped.groups.forEach((group) => {
-                group.items.forEach((item: SiteItem) => {
-                    item.w = clampInt(item.w, 1, MAX_WIDGET_W, 1);
-                    item.h = clampInt(item.h, 1, MAX_WIDGET_H, 1);
-
-                    if (typeof item.remark !== 'string') item.remark = '';
-                    if (!Array.isArray(item.tags)) item.tags = [];
-                    if (typeof item.createdAt !== 'number') item.createdAt = now;
-                });
-            });
-
-            const duplicateCount = deduped.duplicateStats.skippedExisting + deduped.duplicateStats.skippedWithinFile;
-
-            if (deduped.importedCount > 0) {
-                config.value.layout.push(...deduped.groups.map((group) => createWorkspace({
-                    id: group.id,
-                    title: group.title,
-                    icon: group.icon,
-                    sortKey: group.sortKey,
-                    iconColor: group.iconColor,
-                    iconBgColor: group.iconBgColor,
-                    workspaceLayout: group.workspaceLayout,
-                    tiles: group.items.map((item) => createCanonicalSiteTile({
-                        id: item.id,
-                        title: item.title || '',
-                        url: item.url || '',
-                        icon: item.icon || '',
-                        iconType: normalizeSiteIconType(item.iconType),
-                        iconValue: item.iconValue || '',
-                        bgColor: item.bgColor || '#3b82f6',
-                        remark: item.remark || '',
-                        tags: item.tags,
-                        createdAt: item.createdAt || now,
-                        layouts: {desktop: {x: 0, y: 0, w: item.w || 1, h: item.h || 1}},
-                    })),
-                })));
-                void saveConfig();
-                return {
-                    success: true,
-                    groupCount: deduped.groups.length,
-                    count: deduped.importedCount,
-                    duplicateCount,
-                    skippedExisting: deduped.duplicateStats.skippedExisting,
-                    skippedWithinFile: deduped.duplicateStats.skippedWithinFile,
-                    skippedInvalid: deduped.duplicateStats.skippedInvalid,
-                    duplicateExamples: deduped.duplicateStats.examples,
-                };
-            }
-
-            const skippedCount = duplicateCount + deduped.duplicateStats.skippedInvalid;
-            return {
-                success: true,
-                groupCount: 0,
-                count: 0,
-                duplicateCount,
-                skippedExisting: deduped.duplicateStats.skippedExisting,
-                skippedWithinFile: deduped.duplicateStats.skippedWithinFile,
-                skippedInvalid: deduped.duplicateStats.skippedInvalid,
-                duplicateExamples: deduped.duplicateStats.examples,
-                message: skippedCount > 0
-                    ? `未新增书签，已跳过 ${skippedCount} 个重复或无效 URL`
-                    : '未新增书签',
-            };
-        }
-        return {success: false, message: result.message || '导入失败'};
-    };
-
-    // Merge live browser-bookmark groups into the layout: same-title groups are
-    // merged (dedup by URL), missing groups are appended. Never overwrites.
-    const mergeBrowserBookmarkGroups = (
-        groups: {title: string; items: {title: string; url: string}[]}[],
-    ) => {
-        const now = Date.now();
-        let added = 0;
-        let mergedGroups = 0;
-        let newGroups = 0;
-        let skipped = 0;
-        const existingKeys = new Set(
-            config.value.layout
-                .flatMap((group) => group.tiles)
-                .filter(isSiteTile)
-                .map((tile) => createBookmarkUrlKey(tile.url))
-                .filter(Boolean),
-        );
-
-        const buildTile = (item: {title: string; url: string}) => createCanonicalSiteTile({
-            id: createUniqueTileId(),
-            title: (item.title || '').slice(0, 120) || item.url,
-            url: item.url,
-            icon: '',
-            iconType: 'auto',
-            iconValue: '',
-            bgColor: '#3b82f6',
-            remark: '',
-            tags: [],
-            createdAt: now,
-            layouts: {desktop: {x: 0, y: 0, w: 1, h: 1}},
-        });
-
-        for (const incoming of groups) {
-            const title = (incoming.title || '').trim() || '未命名分组';
-            const items = (incoming.items || []).filter((item) => createBookmarkUrlKey(item.url));
-            if (!items.length) continue;
-
-            const existing = config.value.layout.find(
-                (group) => group.title.trim().toLowerCase() === title.toLowerCase(),
-            );
-
-            if (existing) {
-                let groupAdded = 0;
-                for (const item of items) {
-                    const key = createBookmarkUrlKey(item.url);
-                    if (existingKeys.has(key)) { skipped += 1; continue; }
-                    existingKeys.add(key);
-                    existing.tiles.push(buildTile(item));
-                    added += 1;
-                    groupAdded += 1;
-                }
-                if (groupAdded) mergedGroups += 1;
-            } else {
-                const tiles = [];
-                for (const item of items) {
-                    const key = createBookmarkUrlKey(item.url);
-                    if (existingKeys.has(key)) { skipped += 1; continue; }
-                    existingKeys.add(key);
-                    tiles.push(buildTile(item));
-                    added += 1;
-                }
-                if (tiles.length) {
-                    config.value.layout.push(createWorkspace({
-                        id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                        title,
-                        icon: 'Folder',
-                        tiles,
-                    }));
-                    newGroups += 1;
-                }
-            }
-        }
-
-        if (added > 0) void saveConfig();
-        return {added, mergedGroups, newGroups, skipped};
-    };
-
-    // Snapshot the current layout as {title, items[{title,url}]} for exporting to
-    // the browser bookmark tree.
-    const collectBookmarkGroupsForBrowser = () =>
-        config.value.layout
-            .map((group) => ({
-                title: group.title,
-                items: group.tiles
-                    .filter(isSiteTile)
-                    .map((tile) => ({title: tile.title || tile.url, url: tile.url}))
-                    .filter((item) => !!item.url),
-            }))
-            .filter((group) => group.items.length > 0);
-
     const setIconFallback = (itemId: string) => {
         for (const group of config.value.layout) {
             const item = findTile(group, itemId);
@@ -1049,6 +894,7 @@ export const createSiteActions = (
         removeGroup,
         updateGroup,
         addSite,
+        addSites,
         updateSite,
         removeSite,
         reorderItems,
@@ -1080,9 +926,7 @@ export const createSiteActions = (
         pruneOrphanSandboxGrants,
         recordSandboxCrash,
         clearSandboxCrash,
-        importBookmarks,
-        mergeBrowserBookmarkGroups,
-        collectBookmarkGroupsForBrowser,
+        ...createBookmarkActions(config, saveConfig),
         setIconFallback,
         updateGroupSort,
         createSiteTile: addSite,

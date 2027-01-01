@@ -249,5 +249,7 @@ export const phosphorIconMap: Record<string, Component> = {
 
 export const resolvePhosphorIcon = (name?: string, fallback = 'Question'): Component => {
     const normalized = String(name || '').replace(/^Ph/, '');
+    if (normalized === 'Monitor') return PhDesktop;
+    if (normalized === 'Archive') return PhArchiveBox;
     return phosphorIconMap[normalized] ?? phosphorIconMap[fallback] ?? PhQuestion;
 };
